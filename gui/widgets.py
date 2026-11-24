@@ -14,6 +14,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontDatabase,
     QFontMetricsF,
     QImage,
     QLinearGradient,
@@ -41,6 +42,26 @@ from PySide6.QtWidgets import (
 
 from core.options import ProcessingOptions
 from gui import theme
+
+
+_FONT_FILE_FAMILIES: dict[str, str] = {}
+
+
+def _font_family_for_file(path: str | None) -> str:
+    """Familia Qt do arquivo de fonte (registra uma vez), para a previa usar a
+    mesma fonte que o FFmpeg desenha."""
+    if not path:
+        return ""
+    if path not in _FONT_FILE_FAMILIES:
+        family = ""
+        try:
+            fid = QFontDatabase.addApplicationFont(path)
+            fams = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
+            family = fams[0] if fams else ""
+        except Exception:
+            family = ""
+        _FONT_FILE_FAMILIES[path] = family
+    return _FONT_FILE_FAMILIES[path]
 
 
 def label(text: str, name: str | None = None, wrap: bool = False) -> QLabel:
@@ -887,23 +908,55 @@ class PhonePreviewWidget(QWidget):
                     painter.fillRect(
                         QRectF(area.left(), area.bottom() - t, area.width(), t), text_color
                     )
-                font = QFont(getattr(opts, "layout_text_font", "") or opts.caption_font or "Arial")
-                font.setPixelSize(max(7, int(area.height() * 0.24)))
-                font.setBold(True)
-                painter.setFont(font)
-                painter.setPen(text_color)
                 sample = (
                     getattr(opts, "layout_custom_text", "")
                     if getattr(opts, "layout_text_source", "hook") == "custom"
                     else ""
                 ) or "O gancho do corte aparece aqui"
-                if getattr(opts, "layout_text_uppercase", False):
-                    sample = sample.upper()
-                painter.drawText(
-                    area.adjusted(6, 2, -6, -2), Qt.AlignCenter | Qt.TextWordWrap, sample
-                )
+                self._draw_band_text(painter, area, opts, sample, text_color)
             painter.restore()
             y += h
+
+    def _draw_band_text(self, painter: QPainter, area: QRectF, opts, sample: str,
+                        text_color: QColor):
+        """Desenha a faixa com a mesma quebra/tamanho do render (escala da previa)."""
+        from core.render import BAND_LINE_HEIGHT, layout_band_text
+
+        scale = area.width() / max(1, int(opts.width))
+        band_h = int(round(area.height() / scale)) if scale > 0 else 0
+        try:
+            lines, size, font_path = layout_band_text(opts, sample, band_h)
+        except Exception:
+            lines, size, font_path = [sample], int(band_h * 0.24), None
+        margin = getattr(opts, "layout_text_margin", 90) * scale * int(opts.width) / 1080.0
+        if self._in_settings and margin > 0:
+            pen = QPen(QColor(255, 255, 255, 150), 1, Qt.DashLine)
+            painter.setPen(pen)
+            for x in (area.left() + margin, area.right() - margin):
+                painter.drawLine(QPointF(x, area.top() + 1), QPointF(x, area.bottom() - 1))
+        if not lines or size <= 0:
+            return
+        family = _font_family_for_file(font_path) or (
+            getattr(opts, "layout_text_font", "") or opts.caption_font or "Arial"
+        )
+        font = QFont(family)
+        px = max(4, int(round(size * scale)))
+        font.setPixelSize(px)
+        font.setBold(True)
+        # garantia: se o Qt medir mais largo que o render, encolhe ate caber
+        avail = area.width() - 2 * margin
+        widest = max(QFontMetricsF(font).horizontalAdvance(l) for l in lines)
+        if widest > avail > 0:
+            font.setPixelSize(max(4, int(px * avail / widest)))
+        painter.setFont(font)
+        painter.setPen(text_color)
+        line_h = size * BAND_LINE_HEIGHT * scale
+        top = area.top() + (area.height() - line_h * len(lines)) / 2
+        for n, line in enumerate(lines):
+            painter.drawText(
+                QRectF(area.left(), top + n * line_h, area.width(), line_h),
+                Qt.AlignCenter, line,
+            )
 
     def _draw_caption(
         self, painter: QPainter, phone_rect: QRectF, opts: ProcessingOptions

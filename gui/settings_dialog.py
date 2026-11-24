@@ -672,6 +672,29 @@ class SettingsDialog(QDialog):
         switches.addWidget(self.layout_text_uppercase)
         switches.addWidget(self.layout_band_border)
         tgrid.addLayout(switches, 2, 1)
+        self.layout_text_size = QSpinBox()
+        self.layout_text_size.setRange(30, 220)
+        self.layout_text_size.setSingleStep(5)
+        self.layout_text_size.setSuffix(" px")
+        self.layout_text_size.setToolTip(
+            "Tamanho máximo do texto (em px para 1080×1920). Se o texto não "
+            "couber, ele diminui sozinho em vez de ser cortado."
+        )
+        tgrid.addWidget(
+            _field_box("Tamanho do texto", self.layout_text_size, "máximo"), 3, 0
+        )
+        self.layout_text_margin = QSpinBox()
+        self.layout_text_margin.setRange(0, 300)
+        self.layout_text_margin.setSingleStep(10)
+        self.layout_text_margin.setSuffix(" px")
+        self.layout_text_margin.setToolTip(
+            "Espaço livre em cada lado (em px para 1080 de largura). As linhas "
+            "tracejadas na prévia mostram o limite; ~90 px evita as bordas e "
+            "os botões do YouTube Shorts."
+        )
+        tgrid.addWidget(
+            _field_box("Margem lateral", self.layout_text_margin, "por lado"), 3, 1
+        )
         col.addWidget(self.text_box)
 
         # --- Imagem auxiliar (so formatos que exigem)
@@ -747,6 +770,8 @@ class SettingsDialog(QDialog):
         self.layout_text_font.currentIndexChanged.connect(self._refresh_preview)
         self.layout_text_uppercase.toggled.connect(self._refresh_preview)
         self.layout_band_border.toggled.connect(self._refresh_preview)
+        self.layout_text_size.valueChanged.connect(self._refresh_preview)
+        self.layout_text_margin.valueChanged.connect(self._refresh_preview)
         self.aux_audio_volume.valueChanged.connect(self._refresh_preview)
         return pane
 
@@ -1423,6 +1448,8 @@ class SettingsDialog(QDialog):
             self.layout_text_font.setCurrentIndex(fidx)
             self.layout_text_uppercase.setChecked(options.layout_text_uppercase)
             self.layout_band_border.setChecked(options.layout_band_border)
+            self.layout_text_size.setValue(int(options.layout_text_size))
+            self.layout_text_margin.setValue(int(options.layout_text_margin))
             self.aux_image_path.setText(options.aux_image_path)
             self.aux_audio_path.setText(options.aux_audio_path)
             self.aux_audio_volume.setValue(int(round(options.aux_audio_volume * 100)))
@@ -1525,6 +1552,8 @@ class SettingsDialog(QDialog):
         options.layout_text_font = self.layout_text_font.currentData() or "Impact"
         options.layout_text_uppercase = self.layout_text_uppercase.isChecked()
         options.layout_band_border = self.layout_band_border.isChecked()
+        options.layout_text_size = self.layout_text_size.value()
+        options.layout_text_margin = self.layout_text_margin.value()
         options.aux_image_path = self.aux_image_path.text().strip()
         options.aux_audio_path = self.aux_audio_path.text().strip()
         options.aux_audio_volume = self.aux_audio_volume.value() / 100.0

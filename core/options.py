@@ -92,6 +92,12 @@ class ProcessingOptions:
     layout_text_font: str = "Impact"
     layout_text_uppercase: bool = True
     layout_band_border: bool = True
+    # Tamanho maximo do texto da faixa (px em 1080x1920). Ele so diminui
+    # sozinho quando o texto nao cabe; nunca corta.
+    layout_text_size: int = 110
+    # Margem lateral de seguranca por lado (px em 1080 de largura), para o
+    # texto nao encostar nas bordas/botoes do YouTube Shorts.
+    layout_text_margin: int = 90
     aux_image_path: str = ""
     aux_audio_path: str = ""
     # Volume da musica de fundo (0-1); ela abaixa sozinha quando ha voz.
@@ -181,6 +187,8 @@ class ProcessingOptions:
             self.layout_text_source = "hook"
         self.layout_custom_text = str(self.layout_custom_text or "").strip()
         self.layout_text_font = str(self.layout_text_font or "").strip() or "Impact"
+        self.layout_text_size = max(30, min(220, int(self.layout_text_size or 110)))
+        self.layout_text_margin = max(0, min(300, int(self.layout_text_margin or 0)))
         self.aux_image_path = str(self.aux_image_path or "").strip()
         self.aux_audio_path = str(self.aux_audio_path or "").strip()
         self.aux_audio_volume = max(0.0, min(1.0, float(self.aux_audio_volume or 0.0)))

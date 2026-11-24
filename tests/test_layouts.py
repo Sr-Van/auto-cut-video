@@ -71,6 +71,26 @@ class LayoutFilterTest(unittest.TestCase):
         self.assertGreaterEqual(size, 18)
         self.assertEqual(render.wrap_band_text("", 1080, 268), ([], 0))
 
+    def test_faixa_respeita_margem_lateral_e_tamanho(self):
+        from core.options import ProcessingOptions
+
+        opts = ProcessingOptions(layout_id="image_video", layout_text_size=120,
+                                 layout_text_margin=100)
+        text = "O MAIOR ERRO DA HISTORIA DO FUTEBOL BRASILEIRO"
+        lines, size, font = render.layout_band_text(opts, text, 268)
+        self.assertLessEqual(size, 120)
+        measure = render._text_measurer(font, 0.62)
+        for line in lines:
+            self.assertLessEqual(measure(line, size), 1080 - 2 * 100)
+        self.assertEqual(" ".join(lines), text)  # nada cortado
+
+    def test_tamanho_menor_e_respeitado(self):
+        from core.options import ProcessingOptions
+
+        opts = ProcessingOptions(layout_id="image_video", layout_text_size=50)
+        _lines, size, _font = render.layout_band_text(opts, "Oi", 268)
+        self.assertEqual(size, 50)
+
     def test_musica_com_e_sem_voz(self):
         self.assertIn("sidechaincompress", render.build_music_filter(1, 0.2, True))
         self.assertNotIn("sidechaincompress", render.build_music_filter(1, 0.2, False))

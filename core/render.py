@@ -152,39 +152,117 @@ def _probe_has_audio(video_path: str) -> bool:
     return bool(out.stdout.strip())
 
 
+BAND_LINE_HEIGHT = 1.18
+BAND_MIN_FONT = 18
+
+
+@lru_cache(maxsize=64)
+def _pil_font(font_path: str, size: int):
+    try:
+        from PIL import ImageFont
+
+        return ImageFont.truetype(font_path, size)
+    except Exception:
+        return None
+
+
+def _text_measurer(font_path: str | None, char_w: float):
+    """Funcao (texto, tamanho) -> largura em px.
+
+    Mede com a fonte real (Pillow/FreeType, o mesmo motor do drawtext). Sem
+    fonte ou sem Pillow, cai numa estimativa conservadora por caractere.
+    """
+    def measure(text: str, size: int) -> float:
+        font = _pil_font(font_path, size) if font_path else None
+        if font is not None:
+            try:
+                return float(font.getlength(text))
+            except Exception:
+                pass
+        return len(text) * size * char_w
+
+    return measure
+
+
+def _greedy_wrap(words: list[str], size: int, max_w: float, measure) -> list[str]:
+    lines: list[str] = []
+    cur = ""
+    for word in words:
+        candidate = f"{cur} {word}".strip()
+        if not cur or measure(candidate, size) <= max_w:
+            cur = candidate
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def wrap_band_text(text: str, width: int, height: int, max_lines: int = 3,
-                   char_w: float = 0.56) -> tuple[list[str], int]:
-    """Quebra o texto e escolhe o maior tamanho de fonte que cabe na faixa."""
-    words = " ".join(str(text or "").split()).split(" ")
-    words = [w for w in words if w]
+                   char_w: float = 0.62, *, font_path: str | None = None,
+                   max_size: int | None = None, side_margin: int | None = None,
+                   ) -> tuple[list[str], int]:
+    """Quebra o texto e escolhe o maior tamanho (ate `max_size`) que cabe na faixa.
+
+    `side_margin` e a margem livre de cada lado, em px do video; o texto nunca
+    passa dela. Sem `max_size`, usa 42% da altura da faixa.
+    """
+    words = [w for w in " ".join(str(text or "").split()).split(" ") if w]
     if not words:
         return [], 0
-    size = int(height * 0.42)
-    while size >= 18:
-        max_chars = max(6, int(width * 0.9 / (size * char_w)))
-        lines: list[str] = []
-        cur = ""
-        for word in words:
-            candidate = f"{cur} {word}".strip()
-            if len(candidate) <= max_chars or not cur:
-                cur = candidate
-            else:
-                lines.append(cur)
-                cur = word
-        if cur:
-            lines.append(cur)
-        fits_h = len(lines) * size * 1.18 <= height * 0.86
-        fits_w = all(len(line) <= max_chars for line in lines)
+    if side_margin is None:
+        side_margin = int(width * 0.05)
+    max_w = max(40.0, width - 2 * max(0, side_margin))
+    measure = _text_measurer(font_path, char_w)
+    cap_h = int(height * 0.86 / BAND_LINE_HEIGHT)  # 1 linha ocupando a faixa
+    size = min(int(max_size) if max_size else int(height * 0.42), cap_h)
+    size = max(BAND_MIN_FONT, size)
+    while size >= BAND_MIN_FONT:
+        lines = _greedy_wrap(words, size, max_w, measure)
+        fits_h = len(lines) * size * BAND_LINE_HEIGHT <= height * 0.86
+        fits_w = all(measure(line, size) <= max_w for line in lines)
         if len(lines) <= max_lines and fits_h and fits_w:
             return lines, size
         size -= 2
-    # texto longo demais: corta com reticencias na menor fonte
-    size = 18
-    max_chars = max(6, int(width * 0.9 / (size * char_w)))
-    flat = " ".join(words)
-    lines = [flat[i:i + max_chars] for i in range(0, len(flat), max_chars)][:max_lines]
-    lines[-1] = lines[-1][: max(1, max_chars - 1)].rstrip() + "…"
+    # texto longo demais: quebra na menor fonte e corta com reticencias
+    size = BAND_MIN_FONT
+    lines = _greedy_wrap(words, size, max_w, measure)
+    if len(lines) > max_lines or any(measure(l, size) > max_w for l in lines):
+        lines = lines[:max_lines]
+        last = lines[-1]
+        while last and measure(last + "…", size) > max_w:
+            last = last[:-1].rstrip()
+        lines[-1] = last + "…"
     return lines, size
+
+
+def resolve_band_font(options) -> str | None:
+    """Arquivo da fonte usada na faixa de texto (mesma regra do render)."""
+    return (
+        find_font_path(getattr(options, "layout_text_font", ""), True)
+        or find_font_path(getattr(options, "layout_text_font", ""), False)
+        or find_font_path(options.caption_font, True)
+        or find_font_path("Arial", True)
+    )
+
+
+def layout_band_text(options, text: str, band_h: int) -> tuple[list[str], int, str | None]:
+    """Linhas, tamanho de fonte e arquivo de fonte da faixa, no tamanho do video."""
+    if getattr(options, "layout_text_uppercase", False):
+        text = str(text or "").upper()
+    font = resolve_band_font(options)
+    scale = int(options.width) / 1080.0
+    narrow = any(k in os.path.basename(font or "").lower()
+                 for k in ("impact", "bebas", "anton", "oswald", "condensed"))
+    lines, size = wrap_band_text(
+        text, int(options.width), int(band_h),
+        char_w=0.5 if narrow else 0.62,
+        font_path=font,
+        max_size=int(round(getattr(options, "layout_text_size", 110) * scale)),
+        side_margin=int(round(getattr(options, "layout_text_margin", 90) * scale)),
+    )
+    return lines, size, font
 
 
 def _hex(color: str, fallback: str) -> str:
@@ -731,20 +809,8 @@ def render_clip(
             heights = slot_heights(layout, options.height)
             lines, size, font_name = [], 0, ""
             if layout.has_text and band_text:
-                if getattr(options, "layout_text_uppercase", False):
-                    band_text = band_text.upper()
                 text_h = next(h for s, h in zip(layout.slots, heights) if s.kind == "text")
-                font = (
-                    find_font_path(getattr(options, "layout_text_font", ""), True)
-                    or find_font_path(getattr(options, "layout_text_font", ""), False)
-                    or find_font_path(options.caption_font, True)
-                    or find_font_path("Arial", True)
-                )
-                # fontes condensadas (Impact, Bebas, Anton, Oswald) cabem mais por linha
-                narrow = any(k in os.path.basename(font or "").lower()
-                             for k in ("impact", "bebas", "anton", "oswald", "condensed"))
-                lines, size = wrap_band_text(band_text, options.width, text_h,
-                                             char_w=0.44 if narrow else 0.56)
+                lines, size, font = layout_band_text(options, band_text, text_h)
                 if font:
                     font_name = "band_font" + os.path.splitext(font)[1]
                     shutil.copy2(font, os.path.join(work, font_name))
