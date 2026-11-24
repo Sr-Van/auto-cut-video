@@ -35,6 +35,7 @@ from core.captions.presets import (
 from core.layouts import LAYOUTS, get_layout, missing_requirements
 from core.options import ProcessingOptions
 from gui import theme
+from gui.theme import APP_NAME, app_icon
 from gui.clip_card import ClipCard
 from gui.controllers.pipeline_controller import PipelineController
 from gui.projects_dialog import ProjectsDialog
@@ -160,7 +161,8 @@ def _plural(n: int, one: str, many: str) -> str:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AutoCortesBR")
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
         self.resize(1280, 840)
         self.setMinimumSize(980, 660)
         self.video_path = None
@@ -245,13 +247,15 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 10, 20, 10)
         layout.setSpacing(10)
 
-        mark = QLabel("▶")
+        mark = QLabel()
         mark.setObjectName("BrandMark")
         mark.setAlignment(Qt.AlignCenter)
-        mark.setFixedSize(24, 24)
+        mark.setFixedSize(28, 28)
+        mark.setPixmap(app_icon().pixmap(28, 28))
+        mark.setToolTip(APP_NAME)
         layout.addWidget(mark)
 
-        brand = QLabel("AutoCortes")
+        brand = QLabel(APP_NAME)
         brand.setObjectName("Brand")
         layout.addWidget(brand)
         layout.addSpacing(18)

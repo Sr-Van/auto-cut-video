@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Receita PyInstaller para empacotamento standalone Windows (AutoCortesBR.exe)."""
+"""Receita PyInstaller para empacotamento standalone Windows (CaniCortes.exe)."""
 
 from pathlib import Path
 
@@ -8,10 +8,14 @@ ROOT = Path(SPECPATH).resolve().parent
 datas = [
     (str(ROOT / "assets" / "fonts"), "assets/fonts"),
     (str(ROOT / "core" / "models"), "core/models"),
+    # Ícone da caninana e SVGs da interface (lidos via gui/theme.py ASSETS_DIR).
+    (str(ROOT / "gui" / "assets"), "gui/assets"),
 ]
 
+APP_ICON = str(ROOT / "gui" / "assets" / "caninana.ico")
+
 a = Analysis(
-    [str(ROOT / "gui" / "app.py")],
+    [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas,
@@ -36,7 +40,8 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="AutoCortesBR",
+    name="CaniCortes",
+    icon=APP_ICON,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -51,5 +56,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name="AutoCortesBR",
+    name="CaniCortes",
 )

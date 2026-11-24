@@ -1,4 +1,4 @@
-"""Sistema de design utilitário para o AutoCortesBR (Desktop Dark UI).
+"""Sistema de design utilitário para o Cani Cortes (Desktop Dark UI).
 
 Paleta sóbria em tons de grafite neutro, tipografia limpa e cores semânticas
 diretas (azul para ação principal, verde para sucesso/publicado, âmbar para
@@ -51,6 +51,16 @@ LINE_LIME = LINE_ACCENT
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
+APP_NAME = "Cani Cortes"
+APP_ICON_PATH = ASSETS_DIR / "caninana.ico"
+
+
+def app_icon():
+    """Ícone da caninana usado na janela, na taskbar e na marca do cabeçalho."""
+    from PySide6.QtGui import QIcon
+
+    return QIcon(str(APP_ICON_PATH))
+
 
 def _pick_font(candidates, fallback):
     families = set(QFontDatabase.families())
@@ -88,11 +98,7 @@ QToolTip {{
     border-bottom: 1px solid {LINE};
 }}
 #BrandMark {{
-    background: {ACCENT};
-    border-radius: 6px;
-    color: {ON_ACCENT};
-    font-weight: 700;
-    font-size: 12px;
+    background: transparent;
 }}
 #Brand {{
     font-size: 15px;
@@ -1249,3 +1255,10 @@ def apply_theme(app: QApplication):
     app.setFont(font)
     app.setStyleSheet(stylesheet(sans, serif, mono))
     app.setProperty("serif_family", serif)
+
+    # Barra de título do Windows na cor do cabeçalho (BG_2), em toda janela.
+    if getattr(app, "_title_bar_styler", None) is None:
+        from gui.titlebar import TitleBarStyler
+
+        app._title_bar_styler = TitleBarStyler(BG_2, TEXT, LINE, parent=app)
+        app.installEventFilter(app._title_bar_styler)

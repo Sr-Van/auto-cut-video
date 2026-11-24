@@ -1,4 +1,4 @@
-"""Componentes visuais reutilizáveis e prévia vertical 9:16 do AutoCortesBR."""
+"""Componentes visuais reutilizáveis e prévia vertical 9:16 do Cani Cortes."""
 
 from PySide6.QtCore import (
     Property,
