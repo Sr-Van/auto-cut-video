@@ -1000,9 +1000,6 @@ QPushButton#Link:disabled, QPushButton#LinkUnderline:disabled {{
 #ClipCard:hover {{
     border-color: {LINE_STRONG};
 }}
-#ClipCard[posted="true"] {{
-    border: 1px solid {SUCCESS};
-}}
 #ClipThumbArea {{
     background: #0E0E0E;
     border-top-left-radius: 8px;
@@ -1027,13 +1024,6 @@ QPushButton#PostButton {{
 QPushButton#PostButton:hover {{
     background: {ACCENT_HOVER};
     border-color: {ACCENT_HOVER};
-}}
-QPushButton#MarkPublished {{
-    background: {SUCCESS_SOFT};
-    border: 1px solid {SUCCESS};
-    color: {SUCCESS};
-    font-weight: 700;
-    padding: 6px 12px;
 }}
 QToolButton#MoreBtn {{
     background: {PANEL_2};

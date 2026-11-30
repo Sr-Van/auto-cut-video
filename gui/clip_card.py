@@ -1,7 +1,8 @@
 """Card de corte pronto, usado em Resultados e em Projetos.
 
-Acao principal: "Postar" (abre as paginas de envio no navegador e mostra o
-arquivo na pasta). As demais acoes ficam no menu "⋯".
+Acao principal: "Postar" (abre as paginas de envio no navegador, mostra o
+arquivo na pasta e ja marca o corte como publicado). As demais acoes ficam no
+menu "⋯".
 """
 
 from __future__ import annotations
@@ -25,8 +26,12 @@ from PySide6.QtWidgets import (
 from gui.widgets import label
 
 POST_TOOLTIP = (
-    "Abre o YouTube Studio e o TikTok Studio no navegador e mostra o arquivo "
-    "na pasta, pronto para arrastar"
+    "Abre o YouTube Studio e o TikTok Studio, mostra o arquivo na pasta "
+    "e marca o corte como publicado"
+)
+REPOST_TOOLTIP = (
+    "Abre o YouTube Studio e o TikTok Studio e mostra o arquivo na pasta. "
+    "O corte continua marcado como publicado"
 )
 
 
@@ -82,7 +87,8 @@ def resolve_clip_file(clip: dict, path: str = "", report_path: str = "") -> str:
 class ClipCard(QFrame):
     """Card vertical de um corte com 'Postar' como acao principal."""
 
-    posted = Signal(str, int)
+    # (caminho, indice, marcou): marcou=True quando este clique marcou como publicado
+    posted = Signal(str, int, bool)
     published_changed = Signal(int, bool)
 
     def __init__(
@@ -95,12 +101,10 @@ class ClipCard(QFrame):
     ):
         super().__init__(parent)
         self.setObjectName("ClipCard")
-        self.setProperty("posted", "false")
         self.clip = dict(clip)
         self.path = str(path or "")
         self.index = index
         self._published = bool(clip.get("published", False))
-        self._just_posted = False
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         root = QVBoxLayout(self)
@@ -174,7 +178,7 @@ class ClipCard(QFrame):
         actions.setSpacing(8)
         self.post_button = QPushButton()
         self.post_button.setCursor(Qt.PointingHandCursor)
-        self.post_button.clicked.connect(self._on_primary)
+        self.post_button.clicked.connect(self.post)
         actions.addWidget(self.post_button)
         actions.addStretch(1)
 
@@ -220,7 +224,6 @@ class ClipCard(QFrame):
 
     def set_published(self, published: bool, emit: bool = True):
         self._published = bool(published)
-        self._just_posted = False
         self._sync()
         if emit:
             self.published_changed.emit(self.index, self._published)
@@ -230,39 +233,36 @@ class ClipCard(QFrame):
         self.act_publish.setText(
             "Desmarcar publicado" if self._published else "✓  Marcar como publicado"
         )
-        if self._just_posted and not self._published:
-            self.post_button.setText("✓ Marcar como publicado")
-            self.post_button.setObjectName("MarkPublished")
-            self.post_button.setToolTip("Clique depois de postar o corte")
-        elif self._published:
+        if self._published:
             self.post_button.setText("Postar de novo ↗")
             self.post_button.setObjectName("Ghost")
-            self.post_button.setToolTip(POST_TOOLTIP)
+            self.post_button.setToolTip(REPOST_TOOLTIP)
         else:
             self.post_button.setText("Postar ↗")
             self.post_button.setObjectName("PostButton")
             self.post_button.setToolTip(POST_TOOLTIP)
-        self.setProperty("posted", "true" if self._just_posted else "false")
-        for widget in (self, self.post_button):
-            widget.style().unpolish(widget)
-            widget.style().polish(widget)
+        self.post_button.style().unpolish(self.post_button)
+        self.post_button.style().polish(self.post_button)
 
     # --- Acoes -------------------------------------------------------
-    def _on_primary(self):
-        if self._just_posted and not self._published:
-            self.set_published(True)
-            return
-        self.post()
-
     def post(self):
+        """Abre as paginas de envio e marca o corte como publicado na hora.
+
+        Corte sem arquivo abre as paginas mas nao marca nada. Se ja estiver
+        publicado, so abre de novo (nao desmarca).
+        """
         from gui.projects_dialog import open_upload_pages
 
         target = self.path if self.file_exists else ""
         open_upload_pages(target)
-        if not self._published:
-            self._just_posted = True
-            self._sync()
-        self.posted.emit(self.path, self.index)
+        marked = self.file_exists and not self._published
+        path, index = self.path, self.index
+        if marked:
+            self.set_published(True, emit=False)
+        self.posted.emit(path, index, marked)
+        # Por ultimo: quem recebe pode reconstruir a tela e destruir este card
+        if marked:
+            self.published_changed.emit(index, True)
 
     def _toggle_published_from_menu(self):
         self.set_published(not self._published)

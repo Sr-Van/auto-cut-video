@@ -345,17 +345,254 @@ class TestProjectsRegistryAndDialog(unittest.TestCase):
                     dummy_file.parent.resolve(),
                 )
 
-            # Card do corte: "Postar" é a ação principal e depois vira "Marcar como publicado"
+            # Card do corte: "Postar" abre as paginas e ja marca como publicado
             clip = {"title": "Corte A", "viral_score": 9, "file": str(dummy_file)}
             card = ClipCard(clip, str(dummy_file), 0)
+            posted, changed = [], []
+            card.posted.connect(lambda p, i, m: posted.append((p, i, m)))
+            card.published_changed.connect(lambda i, v: changed.append((i, v)))
             self.assertEqual(card.post_button.text(), "Postar ↗")
             with patch("gui.projects_dialog.open_upload_pages") as mock_open:
                 card.post_button.click()
                 mock_open.assert_called_once_with(str(dummy_file))
-            self.assertIn("Marcar como publicado", card.post_button.text())
-            card.post_button.click()
             self.assertTrue(card.is_published())
             self.assertIn("Postar de novo", card.post_button.text())
+            self.assertEqual(posted, [(str(dummy_file), 0, True)])
+            self.assertEqual(changed, [(0, True)])
+
+            # Postar de novo: abre as paginas, continua publicado e nao emite mudanca
+            with patch("gui.projects_dialog.open_upload_pages") as mock_open:
+                card.post_button.click()
+                mock_open.assert_called_once_with(str(dummy_file))
+            self.assertTrue(card.is_published())
+            self.assertIn("Postar de novo", card.post_button.text())
+            self.assertEqual(posted[-1], (str(dummy_file), 0, False))
+            self.assertEqual(changed, [(0, True)])
+
+            # O menu "⋯" desmarca
+            card.act_publish.trigger()
+            self.assertFalse(card.is_published())
+            self.assertEqual(card.post_button.text(), "Postar ↗")
+
+            # Corte sem arquivo: abre as paginas, mas nao marca
+            ghost = ClipCard({"title": "Sem arquivo"}, str(Path(tmp) / "nao_existe.mp4"), 1)
+            ghost_posted = []
+            ghost.posted.connect(lambda p, i, m: ghost_posted.append(m))
+            with patch("gui.projects_dialog.open_upload_pages") as mock_open:
+                ghost.post_button.click()
+                mock_open.assert_called_once_with("")
+            self.assertFalse(ghost.is_published())
+            self.assertEqual(ghost.post_button.text(), "Postar ↗")
+            self.assertEqual(ghost_posted, [False])
+
+    def test_postar_survives_handler_that_deletes_the_card(self) -> None:
+        import shiboken6
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip_file = Path(tmp) / "c.mp4"
+            clip_file.write_bytes(b"x")
+            card = ClipCard({"title": "A"}, str(clip_file), 0)
+            posted = []
+            card.posted.connect(lambda p, i, m: posted.append(m))
+            card.published_changed.connect(lambda i, v: shiboken6.delete(card))
+            with patch("gui.projects_dialog.open_upload_pages"):
+                card.post()
+            self.assertEqual(posted, [True])
+            self.assertFalse(shiboken6.isValid(card))
+
+
+class TestPostSyncsWithProjects(unittest.TestCase):
+    """Postar na tela de resultados e o que aparece em Projetos."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.reg = self.tmp / "projetos.json"
+        # Nada de miniatura/ffmpeg, navegador nem Explorer nos testes
+        for patcher in (
+            patch.object(MainWindow, "request_clip_thumb", lambda *a, **k: None),
+            patch("gui.projects_dialog.open_upload_pages"),
+            patch("webbrowser.open_new_tab"),
+            patch("gui.projects_dialog.reveal_in_explorer"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _make_project(self, name="video_x", titles=("A", "B")):
+        proj_dir = self.tmp / name
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for t in titles:
+            f = proj_dir / f"{t}.mp4"
+            f.write_bytes(b"mp4")
+            paths.append(str(f))
+        clips = [
+            {"title": t, "viral_score": 9, "start": "00:00:05", "end": "00:00:40"}
+            for t in titles
+        ]
+        rep = save_report(clips, proj_dir, paths)
+        register_project(
+            video_name=name, project_dir=proj_dir, report_path=rep,
+            clips=clips, clip_paths=paths, registry_path=self.reg,
+        )
+        return proj_dir, rep, paths
+
+    def _make_window(self, rep, paths) -> MainWindow:
+        win = MainWindow()
+        self.addCleanup(win.deleteLater)
+        # Registro temporario: nunca o output/ de verdade
+        win.projects_view.registry_path = self.reg
+        win.projects_view.detail.registry_path = self.reg
+        win.projects_view.refresh_projects()
+        win.on_finished(
+            {"clips": load_report(rep), "clip_paths": paths, "report_path": rep}
+        )
+        return win
+
+    def test_post_on_results_marks_report_and_projects_view(self) -> None:
+        proj_dir, rep, paths = self._make_project()
+        win = self._make_window(rep, paths)
+        pv = win.projects_view
+        # Projetos ja mostra este projeto (o caso do bug: nao era recarregado)
+        self.assertEqual(len(pv.project_rows), 1)
+        self.assertEqual(pv.detail.report_path, rep)
+        detail_cards = list(pv.detail.clip_cards)
+        self.assertFalse(detail_cards[0].is_published())
+        self.assertIn("0 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+
+        result_card = win.results_grid.widgets()[0]
+        with patch.object(win.toast, "show_message") as toast:
+            result_card.post_button.click()
+
+        # Gravou no JSON e no CSV
+        self.assertTrue(load_report(rep)[0]["published"])
+        self.assertFalse(load_report(rep)[1]["published"])
+        csv_lines = (proj_dir / "relatorio.csv").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(csv_lines[1].endswith("True"))
+        self.assertTrue(csv_lines[2].endswith("False"))
+        # Toast diz que marcou e como desfazer
+        body = toast.call_args.args[1]
+        self.assertIn("marcado como publicado", body)
+        self.assertIn("Desmarcar publicado", body)
+
+        # Projetos, imediatamente: mesmos cards (sem reconstruir), publicado, contadores
+        self.assertEqual(pv.detail.clip_cards, detail_cards)
+        self.assertTrue(detail_cards[0].is_published())
+        self.assertFalse(detail_cards[1].is_published())
+        self.assertIn("1 publicado", pv.detail.count_line.text())
+        self.assertIn("1 aguardando", pv.detail.count_line.text())
+        self.assertIn("1 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+        self.assertTrue(pv.project_rows[0].has_pending())
+
+        # E depois de trocar para a aba Projetos
+        win.open_projects()
+        self.assertEqual(win.main_stack.currentIndex(), 1)
+        self.assertTrue(pv.detail.clip_cards[0].is_published())
+        self.assertIn("1 publicado", pv.detail.count_line.text())
+        self.assertIn("1 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+
+        # Marcar o segundo fecha o projeto: linha e filtros acompanham
+        win.results_grid.widgets()[1].post_button.click()
+        self.assertIn("2 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+        self.assertTrue(pv.project_rows[0].is_fully_published())
+        self.assertFalse(pv.project_rows[0].has_pending())
+        self.assertIn("Publicados 1", pv.filter_seg.group.button(2).text())
+
+    def test_post_again_and_missing_file_toasts(self) -> None:
+        proj_dir, rep, paths = self._make_project()
+        Path(paths[1]).unlink()
+        win = self._make_window(rep, paths)
+        first, missing = win.results_grid.widgets()
+        with patch.object(win.toast, "show_message") as toast:
+            first.post_button.click()
+            first.post_button.click()
+            again = toast.call_args.args[1]
+            missing.post_button.click()
+            ghost = toast.call_args.args[1]
+        self.assertIn("continua marcado como publicado", again)
+        self.assertNotIn("Desmarcar", again)
+        self.assertTrue(load_report(rep)[0]["published"])
+        self.assertFalse(load_report(rep)[1]["published"])
+        self.assertIn("não foi encontrado", ghost)
+        self.assertIn("Nada foi marcado", ghost)
+
+    def test_unmark_on_results_is_reflected_in_projects(self) -> None:
+        proj_dir, rep, paths = self._make_project()
+        win = self._make_window(rep, paths)
+        pv = win.projects_view
+        card = win.results_grid.widgets()[0]
+        card.post_button.click()
+        self.assertTrue(pv.detail.clip_cards[0].is_published())
+
+        card.act_publish.trigger()  # "Desmarcar publicado"
+        self.assertFalse(load_report(rep)[0]["published"])
+        self.assertFalse(pv.detail.clip_cards[0].is_published())
+        self.assertIn("0 publicado", pv.detail.count_line.text())
+        self.assertIn("0 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+        win.open_projects()
+        self.assertFalse(pv.detail.clip_cards[0].is_published())
+
+    def test_projects_to_results_still_syncs(self) -> None:
+        proj_dir, rep, paths = self._make_project()
+        win = self._make_window(rep, paths)
+        pv = win.projects_view
+        old_cards = win.results_grid.widgets()
+        self.assertFalse(old_cards[0].is_published())
+
+        pv.detail.clip_cards[1].set_published(True)
+        self.assertTrue(load_report(rep)[1]["published"])
+        new_cards = win.results_grid.widgets()
+        self.assertIsNot(new_cards[0], old_cards[0])  # grade refeita
+        self.assertFalse(new_cards[0].is_published())
+        self.assertTrue(new_cards[1].is_published())
+        self.assertIn("1 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+
+        # E postar em Projetos marca e atualiza a tela de resultados
+        pv.detail.clip_cards[0].post_button.click()
+        self.assertTrue(load_report(rep)[0]["published"])
+        self.assertTrue(win.results_grid.widgets()[0].is_published())
+        self.assertIn("2 de 2 publicados", pv.project_rows[0].meta_lbl.text())
+
+    def test_refresh_projects_syncs_detail_with_disk(self) -> None:
+        proj_dir, rep, paths = self._make_project()
+        dialog = ProjectsDialog(registry_path=self.reg)
+        self.addCleanup(dialog.deleteLater)
+        cards = list(dialog.detail.clip_cards)
+        events = []
+        dialog.clip_published_changed.connect(lambda *a: events.append(a))
+
+        # Mudanca externa so em `published`: atualiza no lugar, sem sinais
+        update_clip_published(rep, 1, True)
+        dialog.refresh_projects()
+        self.assertEqual(dialog.detail.clip_cards, cards)
+        self.assertTrue(cards[1].is_published())
+        self.assertIn("1 publicado", dialog.detail.count_line.text())
+        self.assertIn("1 de 2 publicados", dialog.project_rows[0].meta_lbl.text())
+        self.assertEqual(events, [])
+
+        # Reprocessado (mesma pasta, cortes diferentes): reconstroi o detalhe
+        new_clips = [
+            {"title": "Novo 1", "viral_score": 8, "start": "00:00:01", "end": "00:00:30"},
+            {"title": "Novo 2", "viral_score": 8, "start": "00:01:01", "end": "00:01:30"},
+            {"title": "Novo 3", "viral_score": 8, "start": "00:02:01", "end": "00:02:30"},
+        ]
+        save_report(new_clips, proj_dir)
+        register_project(
+            video_name="video_x", project_dir=proj_dir, report_path=rep,
+            clips=new_clips, registry_path=self.reg,
+        )
+        dialog.refresh_projects()
+        self.assertEqual(len(dialog.detail.clip_cards), 3)
+        self.assertEqual(dialog.detail.clip_cards[0].clip["title"], "Novo 1")
+        self.assertIn("3 cortes", dialog.detail.count_line.text())
+        self.assertIn("0 de 3 publicados", dialog.project_rows[0].meta_lbl.text())
+        # O detalhe guarda a entrada nova do registro
+        self.assertEqual(dialog.detail.project["clips_count"], 3)
 
 
 if __name__ == "__main__":

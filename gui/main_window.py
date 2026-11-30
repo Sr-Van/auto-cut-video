@@ -1769,13 +1769,23 @@ class MainWindow(QMainWindow):
             card.published_changed.connect(self._on_result_published_changed)
             self.results_grid.add(card)
 
-    def _on_clip_posted(self, path: str, index: int):
-        body = (
-            f"O arquivo do corte #{index + 1} está selecionado na pasta — é só arrastar "
-            "para a página de envio. Depois de postar, clique em “Marcar como publicado”."
-            if path and Path(path).is_file()
-            else "O arquivo deste corte não foi encontrado; envie manualmente."
-        )
+    def _on_clip_posted(self, path: str, index: int, marked: bool = False):
+        n = index + 1
+        if not (path and Path(path).is_file()):
+            body = (
+                "O arquivo deste corte não foi encontrado; envie manualmente. "
+                "Nada foi marcado como publicado."
+            )
+        elif marked:
+            body = (
+                f"Corte #{n} marcado como publicado. O arquivo está selecionado na "
+                "pasta, é só arrastar. Para desfazer: ⋯ → Desmarcar publicado."
+            )
+        else:
+            body = (
+                f"O arquivo do corte #{n} está selecionado na pasta, é só arrastar. "
+                "Ele continua marcado como publicado."
+            )
         self.toast.show_message(
             "Abrimos o YouTube Studio e o TikTok Studio no navegador.", body, icon="↗"
         )
@@ -1783,6 +1793,7 @@ class MainWindow(QMainWindow):
     def _on_result_published_changed(self, index: int, published: bool):
         if self.report_path and Path(self.report_path).exists():
             update_clip_published(self.report_path, index, published)
+            self.projects_view.sync_report(self.report_path)
 
     def _result_folder(self):
         for path in self.clip_paths:
