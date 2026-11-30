@@ -121,6 +121,14 @@ class OpenRouterProvider(OpenAIProvider):
     def prefers_prompt_schema(self, model: str, is_mock: bool = False) -> bool:
         return model.endswith(":free") and not is_mock
 
+    def reasoning_payload(self, effort: str) -> dict:
+        effort = (effort or "").strip().lower()
+        if not effort:
+            return {}
+        if effort == "off":
+            return {"reasoning": {"enabled": False}}
+        return {"reasoning": {"effort": effort}}
+
 
 class CerebrasProvider(OpenAIProvider):
     provider_id = "cerebras"

@@ -80,6 +80,11 @@ AI_MODELS = [
     for m in re.split(r"[,\s]+", os.getenv("AI_MODELS", ""))
     if m.strip()
 ]
+# Esforco de raciocinio pedido ao provedor: "" (padrao do provedor), off, low, medium ou high.
+_effort_env = os.getenv("AI_REASONING_EFFORT", "").strip().lower()
+AI_REASONING_EFFORT = (
+    _effort_env if _effort_env in ("off", "low", "medium", "high") else ""
+)
 
 
 def detect_provider(raw_key: str) -> tuple[str, str]:

@@ -6,6 +6,7 @@ from core.providers.base import (
     KeyTarget,
     extract_json,
     get_http_client,
+    is_reasoning_unsupported,
     is_schema_unsupported,
     status_code_from_exc,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "get_http_client",
     "get_openrouter_models",
     "get_provider",
+    "is_reasoning_unsupported",
     "is_schema_unsupported",
     "list_available_models",
     "reset_openrouter_cache",

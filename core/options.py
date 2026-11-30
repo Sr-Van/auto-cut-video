@@ -117,6 +117,8 @@ class ProcessingOptions:
     # Modelo de IA preferido no formato "provedor:modelo" ("" = automatico).
     # Ele e tentado primeiro; os demais modelos continuam como reserva.
     ai_model: str = ""
+    # Esforco de raciocinio: "" = padrao do provedor, ou off/low/medium/high.
+    ai_reasoning_effort: str = cfg.AI_REASONING_EFFORT
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -126,6 +128,10 @@ class ProcessingOptions:
         self.ai_model = str(self.ai_model or "").strip()
         if self.ai_model and ":" not in self.ai_model:
             self.ai_model = ""
+        effort = str(self.ai_reasoning_effort or "").strip().lower()
+        self.ai_reasoning_effort = (
+            effort if effort in ("off", "low", "medium", "high") else ""
+        )
         self.whisper_model = (
             str(self.whisper_model or "").strip() or cfg.WHISPER_MODEL
         )
@@ -145,6 +151,7 @@ class ProcessingOptions:
             self.pause_gap if self.pause_gap is not None else cfg.PAUSE_GAP
         )
         self.max_clips = max(1, int(self.max_clips or cfg.MAX_CLIPS))
+        self.max_workers = max(1, int(self.max_workers or 1))
         self.min_viral_score = max(
             0,
             min(

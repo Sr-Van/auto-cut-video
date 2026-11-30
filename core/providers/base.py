@@ -22,6 +22,9 @@ SCHEMA_UNSUPPORTED_MARKERS = (
 )
 
 
+REASONING_UNSUPPORTED_MARKERS = ("reasoning", "effort")
+
+
 @dataclass(frozen=True)
 class KeyTarget:
     provider: str
@@ -79,6 +82,15 @@ def is_schema_unsupported(exc: Exception) -> bool:
         return False
     text = str(exc).lower()
     return any(m in text for m in SCHEMA_UNSUPPORTED_MARKERS)
+
+
+def is_reasoning_unsupported(exc: Exception) -> bool:
+    """Indica que o provedor recusou (400/422) o campo de esforco de raciocinio."""
+    code = status_code_from_exc(exc)
+    if code not in (400, 422):
+        return False
+    text = str(exc).lower()
+    return any(m in text for m in REASONING_UNSUPPORTED_MARKERS)
 
 
 def extract_json(raw_text: str) -> dict:
@@ -160,6 +172,17 @@ class BaseAIProvider(ABC):
     def prefers_prompt_schema(self, model: str, is_mock: bool = False) -> bool:
         return False
 
+    def reasoning_payload(self, effort: str) -> dict:
+        """Campos do payload para o esforco de raciocinio ("" = nao envia nada).
+
+        Padrao dos provedores compativeis com OpenAI (inclui o Gemini): `reasoning_effort`,
+        e "off" vira "none".
+        """
+        effort = (effort or "").strip().lower()
+        if not effort:
+            return {}
+        return {"reasoning_effort": "none" if effort == "off" else effort}
+
     def fetch_models(
         self,
         api_key: str,
@@ -199,7 +222,11 @@ class BaseAIProvider(ABC):
         fallback_instruction: str = "",
         temperature: float = TEMPERATURA,
         client: httpx.Client | None = None,
+        reasoning_effort: str = "",
+        info: dict | None = None,
     ) -> dict:
+        """`info` (opcional) recebe `reasoning_applied`: o esforco enviado e aceito,
+        "ignorado" (provedor recusou o campo; repetiu sem ele) ou "" (nada enviado)."""
         effective_base = (base_url or self.default_base_url).rstrip("/")
         url = f"{effective_base}/chat/completions"
         headers = self.build_headers(api_key)
@@ -232,6 +259,30 @@ class BaseAIProvider(ABC):
             payload["response_format"] = {"type": "json_object"}
 
         http_client = client or get_http_client()
+        reasoning = self.reasoning_payload(reasoning_effort)
+        if reasoning:
+            try:
+                data = self._send(http_client, url, headers, {**payload, **reasoning})
+                if info is not None:
+                    info["reasoning_applied"] = (reasoning_effort or "").strip().lower()
+                return data
+            except Exception as exc:
+                if not is_reasoning_unsupported(exc):
+                    raise
+                # o provedor nao aceitou o campo: repete uma vez sem ele
+                if info is not None:
+                    info["reasoning_applied"] = "ignorado"
+        elif info is not None:
+            info["reasoning_applied"] = ""
+        return self._send(http_client, url, headers, payload)
+
+    def _send(
+        self,
+        http_client: httpx.Client,
+        url: str,
+        headers: dict[str, str],
+        payload: dict,
+    ) -> dict:
         response = http_client.post(url, headers=headers, json=payload)
 
         if response.status_code >= 400:
@@ -291,6 +342,8 @@ class BaseAIProvider(ABC):
         fallback_instruction: str = "",
         temperature: float = TEMPERATURA,
         client: httpx.Client | None = None,
+        reasoning_effort: str = "",
+        info: dict | None = None,
     ) -> dict:
         """Executa a analise tentando json_schema estrito com fallback automatico."""
         http_client = client or get_http_client()
@@ -309,6 +362,8 @@ class BaseAIProvider(ABC):
                 fallback_instruction=fallback_instruction,
                 temperature=temperature,
                 client=http_client,
+                reasoning_effort=reasoning_effort,
+                info=info,
             )
 
         try:
@@ -323,6 +378,8 @@ class BaseAIProvider(ABC):
                 fallback_instruction=fallback_instruction,
                 temperature=temperature,
                 client=http_client,
+                reasoning_effort=reasoning_effort,
+                info=info,
             )
         except Exception as exc:
             if not is_schema_unsupported(exc):
@@ -340,6 +397,8 @@ class BaseAIProvider(ABC):
                 fallback_instruction=fallback_instruction,
                 temperature=temperature,
                 client=http_client,
+                reasoning_effort=reasoning_effort,
+                info=info,
             )
         except Exception as exc:
             if not is_schema_unsupported(exc):
@@ -356,5 +415,7 @@ class BaseAIProvider(ABC):
             fallback_instruction=fallback_instruction,
             temperature=temperature,
             client=http_client,
+            reasoning_effort=reasoning_effort,
+            info=info,
         )
 
