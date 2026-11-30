@@ -27,9 +27,18 @@ def video_hash(video_path: str, head_bytes: int = HEAD_BYTES) -> str:
     return digest.hexdigest()
 
 
-def make_key(video_path, whisper_model, language, compute_type, word_timestamps=False) -> dict:
+def make_key(
+    video_path,
+    whisper_model,
+    language,
+    compute_type,
+    word_timestamps=False,
+    *,
+    source_hash: str | None = None,
+) -> dict:
+    """`source_hash` (opcional) reaproveita um hash ja calculado da fonte."""
     return {
-        "video_hash": video_hash(video_path),
+        "video_hash": source_hash or video_hash(video_path),
         "whisper_model": whisper_model,
         "language": language,
         "compute_type": compute_type,
@@ -38,19 +47,37 @@ def make_key(video_path, whisper_model, language, compute_type, word_timestamps=
 
 
 def make_clip_key(
-    video_path, start_s, end_s, whisper_model, language, compute_type
+    video_path,
+    start_s,
+    end_s,
+    whisper_model,
+    language,
+    compute_type,
+    *,
+    source_hash: str | None = None,
 ) -> dict:
     """Chave para a transcricao de um trecho (sempre com palavras)."""
     key = make_key(
-        video_path, whisper_model, language, compute_type, word_timestamps=True
+        video_path,
+        whisper_model,
+        language,
+        compute_type,
+        word_timestamps=True,
+        source_hash=source_hash,
     )
     key["window"] = [round(float(start_s), 3), round(float(end_s), 3)]
     return key
 
 
-def window_hash(video_path: str, start_s: float, end_s: float) -> str:
+def window_hash(
+    video_path: str | None,
+    start_s: float,
+    end_s: float,
+    *,
+    source_hash: str | None = None,
+) -> str:
     """Hash deterministico curto para identificar a janela [start_s, end_s] de um video."""
-    raw = f"{video_hash(video_path)}|{round(float(start_s), 3):.3f}|{round(float(end_s), 3):.3f}"
+    raw = f"{source_hash or video_hash(video_path)}|{round(float(start_s), 3):.3f}|{round(float(end_s), 3):.3f}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -79,9 +106,10 @@ def make_analysis_key(
     min_clip_duration: int = 30,
     max_clip_duration: int = 90,
     ai_model: str = "",
+    ai_reasoning_effort: str = "",
 ) -> dict:
     """Chave de cache para a resposta da analise de IA (independe de legenda/layout)."""
-    return {
+    key = {
         "video_hash": transcript_key.get("video_hash", ""),
         "whisper_model": transcript_key.get("whisper_model", ""),
         "language": transcript_key.get("language", ""),
@@ -92,6 +120,11 @@ def make_analysis_key(
         "max_clip_duration": int(max_clip_duration),
         "ai_model": str(ai_model or "").strip(),
     }
+    effort = str(ai_reasoning_effort or "").strip().lower()
+    if effort:
+        # so entra na chave quando definido: caches antigos (sem effort) continuam validos
+        key["ai_reasoning_effort"] = effort
+    return key
 
 
 def analysis_cache_path(out_dir, analysis_key: dict) -> Path:

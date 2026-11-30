@@ -13,9 +13,13 @@ from unittest import mock
 from core import pipeline
 from core.exceptions import PipelineCancelledError
 from core.options import ProcessingOptions
+from tests._isolation import isolate_projects_registry
 
 
 class TestPipelineIntegration(unittest.TestCase):
+    def setUp(self):
+        isolate_projects_registry(self)
+
     def _run_mocked_pipeline(
         self,
         tmp_dir: Path,

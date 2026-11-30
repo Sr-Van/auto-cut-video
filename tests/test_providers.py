@@ -8,6 +8,7 @@ from core import ai_analyzer
 from core.exceptions import PipelineCancelledError
 from core.options import ProcessingOptions
 from core.providers import (
+    APIHTTPError,
     GeminiProvider,
     GroqProvider,
     OllamaProvider,
@@ -178,6 +179,129 @@ class TestProvidersAndAnalyzer(unittest.TestCase):
         self.assertEqual(kept[1]["start"], "00:00:05.250")
         self.assertEqual(kept[1]["end"], "00:00:40.750")
         self.assertEqual(kept[1]["hook"], "00:00:05.250")
+
+
+def _ok_response():
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": json.dumps({"clips": []})}}]},
+    )
+
+
+class TestReasoningEffortPayload(unittest.TestCase):
+    def _post(self, provider_id, effort, handler=None, info=None, mode="json_object"):
+        bodies = []
+
+        def default_handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content.decode("utf-8")))
+            return _ok_response()
+
+        def recording(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content.decode("utf-8")))
+            return handler(request, len(bodies))
+
+        client = httpx.Client(
+            transport=httpx.MockTransport(recording if handler else default_handler)
+        )
+        result = get_provider(provider_id).post_completion(
+            "key",
+            "modelo-x",
+            "Regras",
+            "[00:00:00 - 00:00:45] Texto",
+            mode=mode,
+            client=client,
+            reasoning_effort=effort,
+            info=info,
+        )
+        return bodies, result
+
+    def test_openrouter_uses_reasoning_object(self):
+        bodies, _ = self._post("openrouter", "high")
+        self.assertEqual(bodies[0]["reasoning"], {"effort": "high"})
+        self.assertNotIn("reasoning_effort", bodies[0])
+        bodies, _ = self._post("openrouter", "off")
+        self.assertEqual(bodies[0]["reasoning"], {"enabled": False})
+
+    def test_gemini_uses_reasoning_effort_and_off_is_none(self):
+        bodies, _ = self._post("google", "medium")
+        self.assertEqual(bodies[0]["reasoning_effort"], "medium")
+        bodies, _ = self._post("google", "off")
+        self.assertEqual(bodies[0]["reasoning_effort"], "none")
+
+    def test_other_compatible_providers_use_reasoning_effort(self):
+        for provider_id in ("groq", "openai", "cerebras", "mistral", "ollama"):
+            bodies, _ = self._post(provider_id, "low")
+            self.assertEqual(bodies[0]["reasoning_effort"], "low", provider_id)
+            self.assertNotIn("reasoning", bodies[0], provider_id)
+
+    def test_nothing_is_sent_when_effort_is_empty(self):
+        for provider_id in ("openrouter", "google", "groq", "openai"):
+            info = {}
+            bodies, _ = self._post(provider_id, "", info=info)
+            self.assertNotIn("reasoning", bodies[0], provider_id)
+            self.assertNotIn("reasoning_effort", bodies[0], provider_id)
+            self.assertEqual(info["reasoning_applied"], "")
+
+    def test_applied_effort_is_reported_on_success(self):
+        info = {}
+        self._post("groq", "high", info=info)
+        self.assertEqual(info["reasoning_applied"], "high")
+
+    def test_retries_once_without_field_on_400_that_mentions_it(self):
+        def handler(request, n):
+            if n == 1:
+                return httpx.Response(
+                    400, json={"error": {"message": "Unknown parameter: reasoning_effort"}}
+                )
+            return _ok_response()
+
+        info = {}
+        bodies, result = self._post("groq", "low", handler=handler, info=info)
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("reasoning_effort", bodies[0])
+        self.assertNotIn("reasoning_effort", bodies[1])
+        self.assertEqual(info["reasoning_applied"], "ignorado")
+        self.assertEqual(result, {"clips": []})
+
+    def test_unrelated_400_is_not_retried_without_field(self):
+        def handler(request, n):
+            return httpx.Response(400, json={"error": {"message": "prompt muito longo"}})
+
+        calls = []
+        client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda req: (calls.append(1), handler(req, len(calls)))[1]
+            )
+        )
+        with self.assertRaises(APIHTTPError):
+            get_provider("groq").post_completion(
+                "k", "m", "r", "t", mode="json_object", client=client,
+                reasoning_effort="low",
+            )
+        self.assertEqual(len(calls), 1)
+
+    def test_analyze_transcript_passes_effort_through_schema_fallback(self):
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            seen.append(body)
+            if len(seen) == 1:
+                return httpx.Response(
+                    400, json={"error": {"message": "response_format json_schema not supported"}}
+                )
+            return _ok_response()
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        info = {}
+        get_provider("groq").analyze_transcript(
+            "k", "m", "r", "t",
+            schema=ai_analyzer.SCHEMA,
+            fallback_instruction=ai_analyzer.SCHEMA_FALLBACK_INSTRUCTION,
+            client=client, reasoning_effort="medium", info=info,
+        )
+        self.assertEqual([b["reasoning_effort"] for b in seen], ["medium", "medium"])
+        self.assertEqual(info["reasoning_applied"], "medium")
 
 
 if __name__ == "__main__":

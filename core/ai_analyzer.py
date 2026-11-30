@@ -590,11 +590,37 @@ def _post_completion(
     )
 
 
+def _record_attempt(
+    metrics, target, model, seconds: float, result: str, block_index, http=None
+) -> None:
+    metrics.add_attempt(
+        target.provider_name or target.provider,
+        model,
+        seconds,
+        result,
+        bloco=block_index,
+        http=http,
+    )
+
+
+def _winner_notes(metrics, target, model, call_info: dict) -> dict:
+    """Provedor/modelo/esforco do primeiro bloco aceito (os demais ficam nas tentativas)."""
+    if metrics.get_note("analise", "provedor"):
+        return {}
+    return {
+        "provedor": target.provider_name or target.provider,
+        "modelo": model,
+        "esforco_aplicado": call_info.get("reasoning_applied", ""),
+    }
+
+
 def _call_with_schema_fallback(
     target: KeyTarget,
     model: str,
     system_prompt: str,
     transcript_block: str,
+    reasoning_effort: str = "",
+    info: dict | None = None,
 ) -> dict:
     """Delega a chamada e o fallback de schema ao provedor obtido via factory."""
     provider = get_provider(target.provider)
@@ -608,6 +634,8 @@ def _call_with_schema_fallback(
         fallback_instruction=SCHEMA_FALLBACK_INSTRUCTION,
         temperature=TEMPERATURA,
         client=_get_http_client(),
+        reasoning_effort=reasoning_effort,
+        info=info,
     )
 
 
@@ -622,6 +650,7 @@ def analyze(
     max_clip_duration: int | None = None,
     options: ProcessingOptions | None = None,
     cancel_event: Event | None = None,
+    metrics=None,
 ) -> list[dict]:
     check_cancelled(cancel_event)
 
@@ -648,11 +677,18 @@ def analyze(
             "Nenhuma API key configurada. Defina API_KEY, API_KEYS ou API_KEY_1 no .env."
         )
 
+    reasoning_effort = str(getattr(options, "ai_reasoning_effort", "") or "")
+    if metrics is not None:
+        metrics.set_providers(targets)
+        metrics.note("analise", esforco_pedido=reasoning_effort)
+
     eff_max_clips = max_clips if max_clips is not None else MAX_CLIPS
     pause_gap = float(getattr(options, "pause_gap", 1.5) if options else 1.5)
     chunks = split_segments_into_chunks(segments, pause_gap=pause_gap)
     if not chunks:
         return []
+    if metrics is not None:
+        metrics.note("analise", blocos=len(chunks))
 
     system_prompt = build_rules(
         focus=focus,
@@ -673,6 +709,9 @@ def analyze(
             max_clips=max_clips,
             cancel_event=cancel_event,
             percent=50,
+            reasoning_effort=reasoning_effort,
+            metrics=metrics,
+            block_index=1,
         )
 
     all_clips: list[dict] = []
@@ -695,6 +734,9 @@ def analyze(
             max_clips=max_clips,
             cancel_event=cancel_event,
             percent=pct,
+            reasoning_effort=reasoning_effort,
+            metrics=metrics,
+            block_index=idx,
         )
         all_clips.extend(chunk_clips)
     return _dedupe_chunk_clips(all_clips, eff_max_clips)
@@ -710,6 +752,9 @@ def _analyze_single_block(
     max_clips: int | None = None,
     cancel_event: Event | None = None,
     percent: int = 50,
+    reasoning_effort: str = "",
+    metrics=None,
+    block_index: int | None = None,
 ) -> list[dict]:
 
     # Intercala chaves e modelos em rodadas:
@@ -773,21 +818,58 @@ def _analyze_single_block(
                 percent=percent,
             )
 
+            call_info: dict = {}
+            t_call = time.perf_counter()
+            call_seconds: float | None = None
             try:
-                data = _call_with_schema_fallback(
-                    target, model, system_prompt, block
-                )
+                if reasoning_effort:
+                    data = _call_with_schema_fallback(
+                        target,
+                        model,
+                        system_prompt,
+                        block,
+                        reasoning_effort=reasoning_effort,
+                        info=call_info,
+                    )
+                else:
+                    data = _call_with_schema_fallback(
+                        target, model, system_prompt, block
+                    )
+                call_seconds = time.perf_counter() - t_call  # so a chamada a IA
                 check_cancelled(cancel_event)
-                return _filter_by_score(
+                clips = _filter_by_score(
                     data.get("clips", []),
                     min_score=min_viral_score,
                     max_clips=max_clips,
                 )
+                # so depois de tudo certo: um filtro que falha nao vira "ok" + "erro"
+                if metrics is not None:
+                    _record_attempt(
+                        metrics, target, model, call_seconds, "ok", block_index
+                    )
+                    metrics.note(
+                        "analise",
+                        **_winner_notes(metrics, target, model, call_info),
+                    )
+                return clips
             except PipelineCancelledError:
                 raise
             except Exception as exc:
                 check_cancelled(cancel_event)
                 last_error = exc
+                if metrics is not None:
+                    code = _status_code(exc)
+                    _record_attempt(
+                        metrics,
+                        target,
+                        model,
+                        call_seconds
+                        if call_seconds is not None
+                        else time.perf_counter() - t_call,
+                        str(code) if code in (413, 429) else "erro",
+                        block_index,
+                        http=code,
+                    )
 
                 # 1) Chave invalida (401/403) -> descarta a chave permanentemente
                 if _is_auth_error(exc):
