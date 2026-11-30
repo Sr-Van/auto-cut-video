@@ -33,11 +33,13 @@ from core.captions.presets import (
     detect_active_preset,
 )
 from core.layouts import LAYOUTS, get_layout, missing_requirements
+from core import metrics as run_metrics
 from core.options import ProcessingOptions
 from gui import theme
 from gui.theme import APP_NAME, app_icon
 from gui.clip_card import ClipCard
 from gui.controllers.pipeline_controller import PipelineController
+from gui.performance_view import PerformanceView
 from gui.projects_dialog import ProjectsDialog
 from gui.settings_dialog import SettingsDialog
 from gui.thumbnails import FrameLoader, poster_pixmap
@@ -63,10 +65,10 @@ PAGE_CONFIG, PAGE_RUN, PAGE_RESULTS = 0, 1, 2
 
 # (titulo, dica, etapas do pipeline que pertencem a esta linha)
 PIPE_STEPS = [
-    ("Preparando o vídeo", "download e extração do áudio", {"baixando", "audio", "iniciando", "upload"}),
+    ("Preparando o vídeo", "download e extração do áudio", {"baixando", "baixando_audio", "audio", "iniciando", "upload"}),
     ("Transcrevendo", "transformando a fala em texto", {"transcricao"}),
     ("Analisando com IA", "escolhendo os melhores momentos", {"analise", "normalizacao", "revisao"}),
-    ("Renderizando cortes", "vídeo vertical 9:16", {"corte", "clipes"}),
+    ("Renderizando cortes", "vídeo vertical 9:16", {"corte", "clipes", "baixando_trechos"}),
     ("Relatório", "títulos e descrições", {"relatorio"}),
 ]
 
@@ -75,6 +77,7 @@ STAGE_LABELS = {
     "iniciando": "Iniciando",
     "upload": "Preparando o vídeo",
     "baixando": "Baixando vídeo",
+    "baixando_audio": "Baixando áudio",
     "audio": "Extraindo áudio",
     "transcricao": "Transcrevendo",
     "analise": "Analisando com IA",
@@ -82,6 +85,7 @@ STAGE_LABELS = {
     "revisao": "Aguardando sua revisão",
     "corte": "Cortando clipes",
     "clipes": "Renderizando cortes",
+    "baixando_trechos": "Baixando trechos do vídeo",
     "relatorio": "Gerando relatório",
     "concluido": "Concluído",
 }
@@ -220,6 +224,10 @@ class MainWindow(QMainWindow):
         self.main_stack.addWidget(self.workspace_view)  # 0
         self.main_stack.addWidget(self.projects_view)   # 1
         self.main_stack.addWidget(self.settings_view)   # 2
+        self.performance_view = PerformanceView(
+            lambda: run_metrics.history_path(self.output_dir)
+        )
+        self.main_stack.addWidget(self.performance_view)  # 3
         root_layout.addWidget(self.main_stack, 1)
 
         self.setCentralWidget(root)
@@ -272,11 +280,13 @@ class MainWindow(QMainWindow):
         self.workspace_button = QPushButton("Cortar")
         self.projects_button = QPushButton("Projetos")
         self.settings_button = QPushButton("Ajustes")
+        self.performance_button = QPushButton("Desempenho")
         for idx, (btn, key) in enumerate(
             (
                 (self.workspace_button, "Ctrl+1"),
                 (self.projects_button, "Ctrl+2"),
                 (self.settings_button, "Ctrl+3"),
+                (self.performance_button, "Ctrl+4"),
             )
         ):
             btn.setObjectName("NavTab")
@@ -309,6 +319,8 @@ class MainWindow(QMainWindow):
             self.projects_view.refresh_projects()
         elif index == 2:
             self.settings_view.reload_options(self.options)
+        elif index == 3:
+            self.performance_view.refresh()
         self.main_stack.setCurrentIndex(index)
 
     def _set_header_status(self, text: str, state: str = "idle"):
@@ -1166,6 +1178,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+1", lambda: nav(0)),
             ("Ctrl+2", lambda: nav(1)),
             ("Ctrl+3", lambda: nav(2)),
+            ("Ctrl+4", lambda: nav(3)),
         ]
         self._shortcuts = []
         for seq, fn in bindings:
@@ -1625,6 +1638,7 @@ class MainWindow(QMainWindow):
             QApplication.alert(self)
 
     def on_finished(self, result: dict):
+        self._refresh_performance()
         self.set_busy(False)
         self._clock.stop()
         clips = result.get("clips", [])
@@ -1678,7 +1692,14 @@ class MainWindow(QMainWindow):
         else:
             self.controller.submit_review([])
 
+    def _refresh_performance(self) -> None:
+        try:
+            self.performance_view.refresh()
+        except Exception:  # noqa: BLE001 - o historico nunca deve atrapalhar o fim da execucao
+            pass
+
     def on_cancelled(self, message: str):
+        self._refresh_performance()
         self.set_busy(False)
         self._clock.stop()
         self._run_started = 0.0
@@ -1696,6 +1717,7 @@ class MainWindow(QMainWindow):
         self._show_page(PAGE_CONFIG)
 
     def on_failed(self, error: str):
+        self._refresh_performance()
         self.set_busy(False)
         self._clock.stop()
         self._run_started = 0.0

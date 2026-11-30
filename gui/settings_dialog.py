@@ -926,6 +926,22 @@ class SettingsDialog(QDialog):
                 "“Automático” alterna entre provedores e chaves quando um falha (recomendado)",
             )
         )
+        self.ai_reasoning_effort = QComboBox()
+        for e_label, e_val in (
+            ("Padrão do provedor", ""),
+            ("Desligado", "off"),
+            ("Baixo", "low"),
+            ("Médio", "medium"),
+            ("Alto", "high"),
+        ):
+            self.ai_reasoning_effort.addItem(e_label, e_val)
+        layout.addWidget(
+            _field_box(
+                "Esforço de raciocínio",
+                self.ai_reasoning_effort,
+                "padrão do provedor",
+            )
+        )
         layout.addWidget(separator())
         layout.addWidget(label("Chaves de API (.env)", "SectionTitle"))
 
@@ -1231,6 +1247,7 @@ class SettingsDialog(QDialog):
             self.caption_karaoke_mode,
             self.caption_layout,
             self.whisper_model,
+            self.ai_reasoning_effort,
         ):
             combo.currentIndexChanged.connect(self._refresh_preview)
             if combo.isEditable():
@@ -1466,6 +1483,8 @@ class SettingsDialog(QDialog):
             self.max_workers.setValue(options.max_workers)
 
             self.ai_model.set_value(options.ai_model)
+            e_idx = self.ai_reasoning_effort.findData(options.ai_reasoning_effort)
+            self.ai_reasoning_effort.setCurrentIndex(max(0, e_idx))
             w_model = (options.whisper_model or "turbo").strip()
             w_found = False
             for idx in range(self.whisper_model.count()):
@@ -1567,6 +1586,7 @@ class SettingsDialog(QDialog):
         options.padding_s = self.padding_s.value()
         options.max_workers = self.max_workers.value()
         options.ai_model = self.ai_model.value()
+        options.ai_reasoning_effort = self.ai_reasoning_effort.currentData() or ""
         options.whisper_model = (
             self.whisper_model.currentData()
             or self.whisper_model.currentText().strip()

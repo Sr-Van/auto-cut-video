@@ -447,6 +447,9 @@ QProgressBar::chunk {{
     border-radius: 3px;
     background: {ACCENT};
 }}
+QProgressBar#TimeBar::chunk {{
+    background: {MUTED};
+}}
 #StageLabel {{
     color: {TEXT};
     font-size: 11px;
