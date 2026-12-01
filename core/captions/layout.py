@@ -28,6 +28,31 @@ def words_in_window(
     return result
 
 
+# Quanto o bloco continua na tela depois da ultima palavra, se o proximo nao
+# comecar antes: blocos curtos deixam de piscar e a tela nao fica vazia.
+BLOCK_HOLD_S = 0.4
+MIN_BLOCK_S = 0.05
+
+
+def hold_blocks(blocks: list[CaptionBlock]) -> list[CaptionBlock]:
+    """Segura cada bloco ate `BLOCK_HOLD_S` sem nunca invadir o seguinte."""
+    previous_end = 0.0
+    for index, block in enumerate(blocks):
+        if block.start < previous_end:
+            # inicios colados (fala sobreposta): o bloco anterior fica o minimo
+            # visivel e este entra logo depois
+            block.start = previous_end
+            for word in block.words:
+                word.start = max(word.start, block.start)
+                word.end = max(word.end, word.start)
+        end = block.end + BLOCK_HOLD_S
+        if index + 1 < len(blocks):
+            end = min(end, blocks[index + 1].start)
+        block.end = max(end, block.start + MIN_BLOCK_S)
+        previous_end = block.end
+    return blocks
+
+
 def ends_sentence(text: str) -> bool:
     return text.rstrip().endswith((".", "!", "?", "...", "…", ":", ";"))
 
@@ -65,7 +90,7 @@ def group_words(
         if ends_sentence(word.text):
             flush()
     flush()
-    return blocks
+    return hold_blocks(blocks)
 
 
 def display_text(text: str, options: ProcessingOptions) -> str:
@@ -142,9 +167,12 @@ def mark_emphasis(blocks: list[CaptionBlock], options: ProcessingOptions) -> Non
     for block in blocks:
         if stairs and enabled:
             # Composicao: todas as palavras de conteudo grandes, as de apoio
-            # pequenas; so a ultima palavra de conteudo da cena ganha cor.
+            # pequenas; so a palavra mais forte da cena ganha cor. A ultima
+            # ficava tempo de menos na tela para a cor ser notada.
             content = [i for i, w in enumerate(block.words) if not is_support_word(w.text)]
-            chosen = content[-1] if content else None
+            chosen = keyword_index(block.words)
+            if chosen not in content:
+                chosen = content[-1] if content else None
             for index, word in enumerate(block.words):
                 word.emphasis = index == chosen
                 word.scale = scale if index in content else 1.0
@@ -240,6 +268,41 @@ def _glyph_metrics(font, size: float) -> tuple[float, float]:
     else:
         baseline_ratio = 0.75
     return size * baseline_ratio, ascender_h
+
+
+def cap_metrics(font, size: float) -> tuple[float, float]:
+    """(linha de base, altura da maiuscula) em px do canvas na escala 1."""
+    baseline, _ = _glyph_metrics(font, size)
+    try:
+        _, top, _, bottom = font.getbbox("H")
+        cap = float(bottom - top)
+    except Exception:
+        cap = 0.0
+    return baseline, cap or font_effective_size(font, size) * 0.72
+
+
+def highlight_box(
+    word: CaptionWord,
+    width: float,
+    options: ProcessingOptions,
+    effective: float,
+    metrics: tuple[float, float],
+) -> tuple[float, float, float, float]:
+    """(centro x, centro y, largura, altura) da caixa da palavra ativa.
+
+    O centro vertical e o meio da maiuscula da propria fonte, entao a folga em
+    cima e embaixo do texto e igual em qualquer fonte. Usado no render e na
+    previa.
+    """
+    scale = word.scale or 1.0
+    pad = options.caption_box_padding
+    baseline, cap = metrics
+    return (
+        word.x + width / 2.0,
+        word.y + (baseline - cap / 2.0) * scale,
+        width + pad * 2,
+        effective * 1.1 * scale + pad * 0.8,
+    )
 
 
 def _win_ascent(path: str) -> float:

@@ -233,5 +233,18 @@ class TestPhase3PerfAndRender(unittest.TestCase):
             self.assertEqual(len(cmds), 1)
 
 
+class SingleScaleTests(unittest.TestCase):
+    def test_foreground_is_scaled_once(self):
+        # reduzir a 1080 e depois ampliar pelo zoom jogava detalhe fora
+        for graph in (
+            render.build_vertical_filter(1080, 1920, 1.7, 8),
+            render._video_slot("0:v", "v", 1080, 960, 1.7, 8, 4, 0.0),
+        ):
+            fg = next(p for p in graph.split(";") if p.endswith("fg]"))
+            self.assertEqual(fg.count("scale="), 1, fg)
+            self.assertIn("*1.7", fg)
+
+
+
 if __name__ == "__main__":
     unittest.main()

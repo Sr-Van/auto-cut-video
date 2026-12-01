@@ -103,6 +103,12 @@ def encoder_args(encoder: str, crf: int, preset: str) -> list[str]:
     return ["-c:v", "libx264", "-preset", preset, "-crf", str(crf)]
 
 
+def _contain_scale(width: int, height: int, zoom: float) -> str:
+    """Contain * zoom numa escala so (reduzir e depois ampliar perde detalhe)."""
+    ratio = f"min({width}/iw,{height}/ih)*{zoom}"
+    return f"scale='round(iw*{ratio}/2)*2':'round(ih*{ratio}/2)*2'"
+
+
 def build_vertical_filter(
     width: int,
     height: int,
@@ -123,10 +129,7 @@ def build_vertical_filter(
         bg += f",eq=brightness={bg_brightness}"
     bg += f",scale={width}:{height}"
 
-    fg = (
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"scale=trunc(iw*{zoom}/2)*2:trunc(ih*{zoom}/2)*2"
-    )
+    fg = _contain_scale(width, height, zoom)
 
     return (
         f"[0:v]split=2[s1][s2];"
@@ -290,10 +293,7 @@ def _video_slot(src: str, out: str, w: int, h: int, zoom: float, blur_sigma: flo
     if bg_brightness:
         bg += f",eq=brightness={bg_brightness}"
     bg += f",scale={w}:{h}"
-    fg = (
-        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-        f"scale=trunc(iw*{zoom}/2)*2:trunc(ih*{zoom}/2)*2"
-    )
+    fg = _contain_scale(w, h, zoom)
     return (
         f"[{src}]{pre}split=2[{out}a][{out}b];"
         f"[{out}a]{bg}[{out}bg];[{out}b]{fg}[{out}fg];"

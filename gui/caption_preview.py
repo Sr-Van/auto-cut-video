@@ -14,8 +14,10 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from core.captions.fonts import font_effective_size, load_font
 from core.captions.layout import (
     _glyph_metrics,
+    cap_metrics,
     display_text,
     group_words,
+    highlight_box,
     layout_blocks,
 )
 from core.captions.models import CaptionWord
@@ -83,8 +85,7 @@ def draw_caption(
     scale = phone_rect.width() / max(1, options.width)
 
     italic = bool(getattr(options, "caption_italic", False))
-    pad = options.caption_box_padding
-    box_h = effective * 1.1 + pad * 0.8
+    metrics = cap_metrics(font, size)
     box_opacity = max(0.0, min(1.0, float(options.caption_highlight_opacity)))
     has_box = box_opacity > 0.01
     outline_w = float(options.caption_outline_width)
@@ -118,8 +119,10 @@ def draw_caption(
         is_active = index == active and not cumulative
         if has_box and is_active:
             width = word.width or path.boundingRect().width()
-            top = word.y + effective * 0.42 - box_h / 2.0
-            rect = QRectF(word.x - pad, top, width + pad * 2, box_h)
+            cx, cy, box_w, box_h = highlight_box(
+                word, width, options, effective, metrics
+            )
+            rect = QRectF(cx - box_w / 2, cy - box_h / 2, box_w, box_h)
             painter.setPen(Qt.NoPen)
             painter.setBrush(_color(hl_hex, box_opacity))
             r = min(options.caption_corner_radius, box_h / 2)
