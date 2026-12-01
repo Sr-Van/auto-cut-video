@@ -19,4 +19,10 @@ def isolate_projects_registry(testcase) -> Path:
     patcher = mock.patch("utils.report.OUTPUT_DIR", Path(tmp.name))
     patcher.start()
     testcase.addCleanup(patcher.stop)
+    # o pipeline pre-carrega o Whisper e consulta o video em segundo plano: em teste,
+    # nem modelo real nem rede
+    for name in ("core.transcriber.preload_async", "core.pipeline._warm_video_info"):
+        warm = mock.patch(name)
+        warm.start()
+        testcase.addCleanup(warm.stop)
     return Path(tmp.name)

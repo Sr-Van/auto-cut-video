@@ -206,5 +206,8 @@ def resolve_targets(
                 models=models,
             )
         )
+    # o modelo escolhido pelo usuario vem antes de tudo; as demais chaves ficam de reserva
+    # na ordem original (sort estavel)
+    targets.sort(key=lambda t: not _preferred_model(options, t.provider))
     return targets
 

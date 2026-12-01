@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,15 +14,9 @@ from core.options import ProcessingOptions
 
 
 class TestPhase3PerfAndRender(unittest.TestCase):
-    def test_default_whisper_model_picks_cuda_or_turbo(self):
+    def test_default_whisper_model_is_turbo_unless_env_overrides(self):
         with patch.dict(os.environ, {"WHISPER_MODEL": ""}, clear=False):
-            fake_ct2_gpu = SimpleNamespace(get_cuda_device_count=lambda: 1)
-            with patch.dict(sys.modules, {"ctranslate2": fake_ct2_gpu}):
-                self.assertEqual(config.default_whisper_model(), "large")
-
-            fake_ct2_cpu = SimpleNamespace(get_cuda_device_count=lambda: 0)
-            with patch.dict(sys.modules, {"ctranslate2": fake_ct2_cpu}):
-                self.assertEqual(config.default_whisper_model(), "turbo")
+            self.assertEqual(config.default_whisper_model(), "turbo")
 
         with patch.dict(os.environ, {"WHISPER_MODEL": "medium"}, clear=False):
             self.assertEqual(config.default_whisper_model(), "medium")

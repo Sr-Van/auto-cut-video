@@ -14,6 +14,27 @@ from dataclasses import asdict, dataclass, fields
 from core import config as cfg
 
 
+# Aumente quando um padrao mudar e as preferencias salvas precisarem acompanhar.
+SETTINGS_VERSION = 2
+
+
+def _migrate_saved(data: dict) -> dict:
+    """Atualiza preferencias gravadas por versoes antigas do app."""
+    try:
+        version = int(data.get("settings_version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version >= SETTINGS_VERSION:
+        return data
+    data = dict(data)
+    # v2: 'large' era o padrao automatico com GPU; o padrao passou a ser 'turbo'.
+    # Quem quiser volta ao 'large' em Ajustes > Avancado e a escolha fica.
+    if data.get("whisper_model") == "large":
+        data["whisper_model"] = cfg.WHISPER_MODEL
+    data["settings_version"] = SETTINGS_VERSION
+    return data
+
+
 @dataclass
 class ProcessingOptions:
     # --- Video vertical 9:16 ---
@@ -119,6 +140,8 @@ class ProcessingOptions:
     ai_model: str = ""
     # Esforco de raciocinio: "" = padrao do provedor, ou off/low/medium/high.
     ai_reasoning_effort: str = cfg.AI_REASONING_EFFORT
+    # Versao das preferencias salvas (ver _migrate_saved).
+    settings_version: int = SETTINGS_VERSION
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -283,9 +306,8 @@ class ProcessingOptions:
     def from_json(cls, raw) -> "ProcessingOptions":
         if not raw:
             return cls.from_env_or_config()
-        if isinstance(raw, dict):
-            return cls.from_dict(raw)
         try:
-            return cls.from_dict(json.loads(raw))
-        except (TypeError, ValueError, json.JSONDecodeError):
+            data = raw if isinstance(raw, dict) else json.loads(raw)
+            return cls.from_dict(_migrate_saved(data) if data else data)
+        except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
             return cls.from_env_or_config()

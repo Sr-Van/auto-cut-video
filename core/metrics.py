@@ -28,6 +28,9 @@ STAGE_AUDIO = "download_audio"
 STAGE_SECTIONS = "download_trechos"
 STAGE_TRANSCRIPTION = "transcricao"
 STAGE_ANALYSIS = "analise"
+# Do inicio dos downloads de trechos ao ultimo clipe pronto (download + legenda +
+# enquadramento + render, que se sobrepoem).
+STAGE_CUT = "corte"
 
 _MAX_ERROR_CHARS = 500
 _MAX_LISTED_MODELS = 12
@@ -81,6 +84,8 @@ class RunMetrics:
         self._lock = threading.Lock()
         self.run_id = uuid.uuid4().hex[:12]
         self.started_at = _now_iso()
+        self._t0 = time.perf_counter()
+        self._total_s: float | None = None
         self.finished_at = ""
         self.status = STATUS_FAILED
         self.error = ""
@@ -173,6 +178,7 @@ class RunMetrics:
             self.error = str(error or "")[:_MAX_ERROR_CHARS]
             if not self.finished_at:
                 self.finished_at = _now_iso()
+                self._total_s = time.perf_counter() - self._t0
 
     # -- saida
     def to_dict(self) -> dict:
@@ -246,6 +252,12 @@ class RunMetrics:
             "download": download,
             "transcricao": transcription,
             "analise": analysis,
+            "corte": (
+                None if secs(STAGE_CUT) is None else {"segundos": secs(STAGE_CUT)}
+            ),
+            "total_segundos": (
+                None if self._total_s is None else round(self._total_s, 3)
+            ),
             "configuracoes": config,
         }
 

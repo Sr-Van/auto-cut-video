@@ -997,8 +997,8 @@ class SettingsDialog(QDialog):
 
         self.whisper_model = QComboBox()
         for w_label, w_val in (
-            ("large · máxima precisão", "large"),
-            ("turbo · rápido e preciso", "turbo"),
+            ("turbo · rápido e preciso (recomendado)", "turbo"),
+            ("large · máxima precisão, mais lento", "large"),
             ("medium · equilibrado", "medium"),
             ("small · leve", "small"),
             ("base · muito leve", "base"),
@@ -1590,7 +1590,7 @@ class SettingsDialog(QDialog):
         options.whisper_model = (
             self.whisper_model.currentData()
             or self.whisper_model.currentText().strip()
-            or "large"
+            or "turbo"
         )
 
     def _apply(self):

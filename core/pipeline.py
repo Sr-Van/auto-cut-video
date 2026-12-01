@@ -48,9 +48,36 @@ def _cleanup_temp_residuals(temp_dir: Path | None = None) -> None:
                 pass
 
 
+def _open_section_fetcher(
+    yt_link, url_info: dict, out_dir: Path, options: ProcessingOptions, cancel_event
+) -> downloader.SectionFetcher:
+    """Cria o fetcher cedo e ja consulta os formatos do video em segundo plano."""
+    fetcher = downloader.SectionFetcher(
+        yt_link,
+        str(out_dir / ".sources"),
+        cookie_opts=url_info.get("cookie_opts"),
+        cancel_event=cancel_event,
+        encoder=options.encoder,
+    )
+    _warm_video_info(fetcher)
+    return fetcher
+
+
+def _warm_video_info(fetcher: downloader.SectionFetcher) -> None:
+    """A consulta roda enquanto a transcricao e a IA trabalham; se falhar, o proprio
+    fetcher tenta de novo na hora de baixar o primeiro trecho."""
+
+    def _run() -> None:
+        try:
+            fetcher._get_info()
+        except Exception:  # noqa: BLE001 - so adianta trabalho
+            pass
+
+    threading.Thread(target=_run, name="info-video", daemon=True).start()
+
+
 def _cut_all_from_url(
-    yt_link,
-    url_info: dict,
+    fetcher: downloader.SectionFetcher,
     audio_path: str,
     clips,
     total_duration: float,
@@ -74,15 +101,8 @@ def _cut_all_from_url(
         # avancar a barra (a faixa 70-92 pertence ao render dos clipes)
         emit(stage, 70, message)
 
-    fetcher = downloader.SectionFetcher(
-        yt_link,
-        str(out_dir / ".sources"),
-        cookie_opts=url_info.get("cookie_opts"),
-        progress_callback=section_progress if progress_callback else None,
-        cancel_event=cancel_event,
-        total=len(set(windows)),
-        encoder=options.encoder,
-    )
+    fetcher.progress_callback = section_progress if progress_callback else None
+    fetcher.total = len(set(windows))
     try:
         # downloads comecam ja (3 em paralelo) e se sobrepoem ao render dos primeiros
         fetcher.prefetch(windows)
@@ -141,9 +161,14 @@ def run(
     metrics = metrics or run_metrics.RunMetrics(options)
     metrics.origem = "link" if yt_link else "arquivo"
     run_status, run_error = run_metrics.STATUS_FAILED, ""
+    fetcher: downloader.SectionFetcher | None = None
     try:
         url_info: dict | None = None
         if yt_link:
+            # o modelo carrega enquanto o audio baixa
+            transcriber.preload_async(
+                options.whisper_model, options.whisper_compute_type
+            )
             # So o audio: transcricao/IA/revisao nao precisam do video. O video e baixado
             # depois, apenas nos trechos dos clipes aprovados.
             _emit(progress_callback, "baixando_audio", 0, "Baixando audio...")
@@ -181,6 +206,10 @@ def run(
 
         check_cancelled(cancel_event)
         out_dir = out_root / video_stem
+        if url_info is not None:
+            fetcher = _open_section_fetcher(
+                yt_link, url_info, out_dir, options, cancel_event
+            )
 
         layout = layouts.get_layout(options.layout_id)
         need_full_words = (
@@ -193,6 +222,7 @@ def run(
             options.language,
             options.whisper_compute_type,
             word_timestamps=need_full_words,
+            engine=transcriber.BATCH_ENGINE if transcriber.uses_batch() else "",
         )
 
         with metrics.stage(run_metrics.STAGE_TRANSCRIPTION):
@@ -206,6 +236,11 @@ def run(
                     "Transcricao em cache, pulando...",
                 )
             else:
+                if not yt_link:
+                    # arquivo local: o modelo carrega enquanto o audio e extraido
+                    transcriber.preload_async(
+                        options.whisper_model, options.whisper_compute_type
+                    )
                 with tempfile.TemporaryDirectory(prefix="autocut_pipeline_") as tmp_dir:
                     check_cancelled(cancel_event)
                     _emit(progress_callback, "audio", 15, "Extraindo audio...")
@@ -238,6 +273,7 @@ def run(
                         compute_type=options.whisper_compute_type,
                         cancel_event=cancel_event,
                         progress_callback=transcribe_progress if progress_callback else None,
+                        batched=True,
                     )
 
                 cache.save_transcript(out_dir, key, segments)
@@ -316,33 +352,33 @@ def run(
         _emit(progress_callback, "corte", 70, "Cortando clipes...")
         # hash da fonte ja calculado na chave do cache (nao reler o arquivo por clipe)
         source_hash = key.get("video_hash") or None
-        if url_info is None:
-            clip_paths = video_ops.cut_all(
-                media_path,
-                clips,
-                total_duration,
-                out_dir,
-                options=options,
-                segments=segments,
-                progress_callback=progress_callback,
-                cancel_event=cancel_event,
-                source_hash=source_hash,
-            )
-        else:
-            clip_paths = _cut_all_from_url(
-                yt_link,
-                url_info,
-                media_path,
-                clips,
-                total_duration,
-                out_dir,
-                options,
-                segments,
-                progress_callback,
-                cancel_event,
-                source_hash,
-                metrics,
-            )
+        with metrics.stage(run_metrics.STAGE_CUT):
+            if fetcher is None:
+                clip_paths = video_ops.cut_all(
+                    media_path,
+                    clips,
+                    total_duration,
+                    out_dir,
+                    options=options,
+                    segments=segments,
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                    source_hash=source_hash,
+                )
+            else:
+                clip_paths = _cut_all_from_url(
+                    fetcher,
+                    media_path,
+                    clips,
+                    total_duration,
+                    out_dir,
+                    options,
+                    segments,
+                    progress_callback,
+                    cancel_event,
+                    source_hash,
+                    metrics,
+                )
 
         check_cancelled(cancel_event)
         for clip in clips:
@@ -377,6 +413,8 @@ def run(
         run_status, run_error = run_metrics.STATUS_FAILED, str(exc)
         raise
     finally:
+        if fetcher is not None:
+            fetcher.close()
         _cleanup_temp_residuals()
         metrics.finish(run_status, run_error)
         try:

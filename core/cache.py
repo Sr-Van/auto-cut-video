@@ -35,15 +35,23 @@ def make_key(
     word_timestamps=False,
     *,
     source_hash: str | None = None,
+    engine: str = "",
 ) -> dict:
-    """`source_hash` (opcional) reaproveita um hash ja calculado da fonte."""
-    return {
+    """`source_hash` (opcional) reaproveita um hash ja calculado da fonte.
+
+    `engine` identifica o modo de transcricao; vazio (sequencial) mantem a chave
+    antiga, entao caches ja gravados continuam validos.
+    """
+    key = {
         "video_hash": source_hash or video_hash(video_path),
         "whisper_model": whisper_model,
         "language": language,
         "compute_type": compute_type,
         "word_timestamps": bool(word_timestamps),
     }
+    if engine:
+        key["engine"] = engine
+    return key
 
 
 def make_clip_key(

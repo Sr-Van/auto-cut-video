@@ -223,6 +223,8 @@ MODELO_GEMINI = MODELOS_GEMINI[0]
 
 AI_MAX_ATTEMPTS = int(os.getenv("AI_MAX_ATTEMPTS", os.getenv("GEMINI_MAX_ATTEMPTS", "4")))
 AI_TIMEOUT_S = float(os.getenv("AI_TIMEOUT_S", os.getenv("GEMINI_TIMEOUT_S", "120")))
+# Blocos de um video longo analisados ao mesmo tempo.
+AI_MAX_PARALLEL = max(1, int(os.getenv("AI_MAX_PARALLEL", "3")))
 AI_BACKOFF_BASE = float(os.getenv("AI_BACKOFF_BASE", os.getenv("GEMINI_BACKOFF_BASE", "2")))
 AI_BACKOFF_MAX = float(os.getenv("AI_BACKOFF_MAX", os.getenv("GEMINI_BACKOFF_MAX", "60")))
 
@@ -233,18 +235,8 @@ GEMINI_BACKOFF_BASE = AI_BACKOFF_BASE
 GEMINI_BACKOFF_MAX = AI_BACKOFF_MAX
 
 def default_whisper_model() -> str:
-    """Retorna WHISPER_MODEL do ambiente ou escolhe 'large' (CUDA) / 'turbo' (CPU)."""
-    env_val = os.getenv("WHISPER_MODEL", "").strip()
-    if env_val:
-        return env_val
-    try:
-        import ctranslate2
-
-        if ctranslate2.get_cuda_device_count() > 0:
-            return "large"
-    except Exception:
-        pass
-    return "turbo"
+    """Retorna WHISPER_MODEL do ambiente ou 'turbo' (o 'large' e opcional em Ajustes)."""
+    return os.getenv("WHISPER_MODEL", "").strip() or "turbo"
 
 
 WHISPER_MODEL = default_whisper_model()

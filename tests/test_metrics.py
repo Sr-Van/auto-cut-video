@@ -295,7 +295,11 @@ class TestAnalyzerMetrics(unittest.TestCase):
                 ai_analyzer, "_call_with_schema_fallback", side_effect=fake_call
             ),
         ):
-            with self.assertRaises(RuntimeError):
+            # em serie para a ordem das tentativas ser deterministica
+            with (
+                mock.patch.object(ai_analyzer, "AI_MAX_PARALLEL", 1),
+                self.assertRaises(RuntimeError),
+            ):
                 with m.stage(run_metrics.STAGE_ANALYSIS):
                     ai_analyzer.analyze(long_segs, api_keys=["gsk_x"], metrics=m)
         analysis = m.to_dict()["analise"]
