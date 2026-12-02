@@ -36,17 +36,21 @@ from core.captions.layout import (
 )
 from core.captions.models import CaptionBlock, CaptionWord
 from core.captions.presets import (
+    DEFAULT_PRESET_ID,
     PRESETS,
     VIRAL_PRESETS,
     CaptionPreset,
     apply_preset,
     detect_active_preset,
+    replacement_for,
+    visible_presets,
 )
 
 __all__ = [
     "CaptionBlock",
     "CaptionPreset",
     "CaptionWord",
+    "DEFAULT_PRESET_ID",
     "PRECONFIGURED_FONTS",
     "PRESETS",
     "RECOMMENDED_FONTS",
@@ -58,6 +62,8 @@ __all__ = [
     "group_words",
     "layout_blocks",
     "list_available_fonts",
+    "replacement_for",
+    "visible_presets",
     "words_in_window",
     "write_ass",
 ]

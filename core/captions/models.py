@@ -16,6 +16,7 @@ class CaptionWord:
     width: float = 0.0
     scale: float = 1.0
     emphasis: bool = False
+    line: int = 0
 
 
 @dataclass

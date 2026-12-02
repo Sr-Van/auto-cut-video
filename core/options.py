@@ -101,6 +101,21 @@ class ProcessingOptions:
     caption_emphasis: bool = False
     caption_emphasis_color: str = "#22C55E"
     caption_emphasis_scale: float = 1.0
+    # Os padroes abaixo reproduzem o comportamento anterior a eles: preferencias
+    # salvas por versoes antigas continuam rendendo igual.
+    # Largura maxima da linha em px de 1080 (0 = quebra so por n. de palavras).
+    caption_wrap_width: int = 0
+    # Junta palavras curtas ditas em sequencia numa unidade so.
+    caption_merge_words: bool = False
+    # Cor do texto dentro da caixa da palavra ativa ("" = cor do texto).
+    caption_active_text_color: str = ""
+    # Cor da sombra ("" = automatica).
+    caption_shadow_color: str = ""
+    # Pilula atras de cada linha (opacidade 0 = sem pilula).
+    caption_pill_color: str = "#0E1016"
+    caption_pill_opacity: float = 0.0
+    # Quanto cada degrau da escada invade o anterior (fracao da altura).
+    caption_stairs_overlap: float = 0.10
 
     # --- Formato do short (core/layouts.py) e itens auxiliares ---
     layout_id: str = "center"
@@ -187,13 +202,24 @@ class ProcessingOptions:
             ),
         )
         self.focus_instruction = str(self.focus_instruction or "").strip()
+        from core.captions.anims import ANIMATION_IDS
+
         self.caption_animation = (
             str(self.caption_animation or "pop").strip().lower()
         )
         if self.caption_animation in ("rise", "rise_swing"):
             self.caption_animation = "rise"
-        elif self.caption_animation not in ("pop", "blur_in", "drop"):
+        elif self.caption_animation not in ANIMATION_IDS:
             self.caption_animation = "pop"
+        self.caption_wrap_width = max(0, min(1080, int(self.caption_wrap_width or 0)))
+        self.caption_merge_words = bool(self.caption_merge_words)
+        self.caption_active_text_color = str(self.caption_active_text_color or "").strip()
+        self.caption_shadow_color = str(self.caption_shadow_color or "").strip()
+        self.caption_pill_color = str(self.caption_pill_color or "").strip() or "#0E1016"
+        self.caption_pill_opacity = max(0.0, min(1.0, float(self.caption_pill_opacity or 0.0)))
+        self.caption_stairs_overlap = max(
+            -0.5, min(0.5, float(self.caption_stairs_overlap))
+        )
         self.caption_glow = bool(self.caption_glow)
         self.caption_glow_strength = max(0, min(30, int(self.caption_glow_strength or 0)))
         self.caption_italic = bool(self.caption_italic)
@@ -251,6 +277,10 @@ class ProcessingOptions:
             whisper_compute_type=cfg.WHISPER_COMPUTE_TYPE,
             language=cfg.LANGUAGE,
         )
+        # padrao de fabrica; quem ja tem preferencias salvas nao passa por aqui
+        from core.captions.presets import DEFAULT_PRESET_ID, apply_preset
+
+        apply_preset(opts, DEFAULT_PRESET_ID)
         if overrides:
             return cls.from_dict({**opts.to_dict(), **overrides})
         return opts.normalize()

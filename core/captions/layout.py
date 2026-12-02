@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from core.captions.anims import SCALED
 from core.captions.fonts import font_effective_size
 from core.captions.models import CaptionBlock, CaptionWord
 from core.options import ProcessingOptions
@@ -57,9 +58,108 @@ def ends_sentence(text: str) -> bool:
     return text.rstrip().endswith((".", "!", "?", "...", "…", ":", ";"))
 
 
-def group_words(
-    words: list[CaptionWord], options: ProcessingOptions
+# Fusao de palavras curtas: metade das palavras dos cortes reais dura menos de
+# 250 ms, rapido demais para uma palavra por vez.
+MERGE_ONSET_S = 0.30
+MERGE_MAX_WORDS = 3
+MERGE_MAX_CHARS = 14
+MERGE_MAX_GAP_S = 0.35
+
+
+def merge_short_words(words: list[CaptionWord], fits=None) -> list[CaptionWord]:
+    """Junta palavras seguidas enquanto a unidade ainda for curta demais."""
+    units: list[CaptionWord] = []
+    count = 0
+    for word in words:
+        if units:
+            unit = units[-1]
+            text = f"{unit.text} {word.text}"
+            if (
+                count < MERGE_MAX_WORDS
+                and word.start - unit.start < MERGE_ONSET_S
+                and word.start - unit.end < MERGE_MAX_GAP_S
+                and len(text) <= MERGE_MAX_CHARS
+                and not ends_sentence(unit.text)
+                and (fits is None or fits(text))
+            ):
+                unit.text = text
+                unit.end = max(unit.end, word.end)
+                count += 1
+                continue
+        units.append(CaptionWord(start=word.start, end=word.end, text=word.text))
+        count = 1
+    return units
+
+
+# Folga da pilula em volta da caixa da palavra (px).
+PILL_EXTRA_W = 28.0
+PILL_EXTRA_H = 24.0
+
+
+def max_line_width(options: ProcessingOptions, canvas_w: int) -> float:
+    """Largura util da linha, descontando contorno, caixa, pilula e o pico do
+    salto. 0 = sem limite (formatos antigos)."""
+    limit = int(getattr(options, "caption_wrap_width", 0) or 0)
+    if limit <= 0:
+        return 0.0
+    width = limit * canvas_w / 1080.0 - 2 * options.caption_outline_width
+    if options.caption_highlight_opacity > 0.01:
+        width -= 2 * options.caption_box_padding
+    if options.caption_pill_opacity > 0.01:
+        width -= PILL_EXTRA_W
+    if options.caption_animation in SCALED:
+        width *= 0.95
+    return max(120.0, width)
+
+
+def word_gap(options: ProcessingOptions, font) -> float:
+    return font.getlength(" ") * max(0.4, options.caption_word_spacing)
+
+
+def _measure(words: list[CaptionWord], options: ProcessingOptions, font) -> None:
+    for w in words:
+        w.width = font.getlength(display_text(w.text, options)) * w.scale
+
+
+def _line_width(words: list[CaptionWord], gap: float) -> float:
+    return sum(w.width for w in words) + gap * max(0, len(words) - 1)
+
+
+def _split_to_fit(
+    block: CaptionBlock, options: ProcessingOptions, limit: float, font
 ) -> list[CaptionBlock]:
+    """Divide o bloco que precisaria de mais linhas que o maximo."""
+    gap = word_gap(options, font)
+    max_lines = max(1, options.caption_max_lines)
+    parts: list[CaptionBlock] = []
+    words = block.words
+    while words:
+        part = CaptionBlock(words[0].start, words[-1].end, words)
+        mark_emphasis([part], options)
+        _measure(words, options, font)
+        lines = wrap_lines(words, options, limit, gap)
+        if len(lines) > max_lines:
+            part.words = [w for line in lines[:max_lines] for w in line]
+            part.end = part.words[-1].end
+        parts.append(part)
+        words = words[len(part.words):]
+    return parts
+
+
+def group_words(
+    words: list[CaptionWord],
+    options: ProcessingOptions,
+    font=None,
+    canvas_w: int | None = None,
+) -> list[CaptionBlock]:
+    """Agrupa em blocos. Com `font`, respeita a largura maxima do formato."""
+    limit = max_line_width(options, canvas_w or options.width) if font else 0.0
+    if getattr(options, "caption_merge_words", False):
+        fits = None
+        if limit:
+            # encolher um pouco e aceitavel; abaixo disso nao junta
+            fits = lambda text: font.getlength(display_text(text, options)) <= limit / 0.75
+        words = merge_short_words(words, fits)
     max_words = max(
         1, options.caption_max_words_per_line * options.caption_max_lines
     )
@@ -90,6 +190,11 @@ def group_words(
         if ends_sentence(word.text):
             flush()
     flush()
+    if limit and getattr(options, "caption_layout", "line") == "line":
+        blocks = [
+            part for block in blocks
+            for part in _split_to_fit(block, options, limit, font)
+        ]
     return hold_blocks(blocks)
 
 
@@ -98,18 +203,38 @@ def display_text(text: str, options: ProcessingOptions) -> str:
 
 
 def wrap_lines(
-    words: list[CaptionWord], options: ProcessingOptions
+    words: list[CaptionWord],
+    options: ProcessingOptions,
+    limit: float = 0.0,
+    gap: float = 0.0,
 ) -> list[list[CaptionWord]]:
+    """Quebra por numero de palavras e, com `limit`, tambem por largura (usa
+    `word.width`, ja medido)."""
     per_line = max(1, options.caption_max_words_per_line)
     lines: list[list[CaptionWord]] = []
     line: list[CaptionWord] = []
     for word in words:
-        if line and len(line) >= per_line:
+        if line and (
+            len(line) >= per_line
+            or (limit and _line_width(line + [word], gap) > limit)
+        ):
             lines.append(line)
             line = []
         line.append(word)
     if line:
         lines.append(line)
+    if limit and len(lines) == 2:
+        # duas linhas parecidas leem melhor que uma cheia e uma palavra solta
+        best = None
+        for cut in range(1, len(words)):
+            pair = [words[:cut], words[cut:]]
+            widest = max(_line_width(part, gap) for part in pair)
+            if max(map(len, pair)) > per_line or widest > limit:
+                continue
+            if best is None or widest < best[0]:
+                best = (widest, pair)
+        if best:
+            lines = best[1]
     return lines
 
 
@@ -150,6 +275,15 @@ def keyword_index(words: list[CaptionWord]) -> int | None:
     return best
 
 
+def is_strong_text(text: str) -> bool:
+    """Numero ou palavra longa de conteudo (7+ letras)."""
+    cores = [_core_word(part) for part in text.split()]
+    return any(
+        any(ch.isdigit() for ch in core) or (len(core) >= 7 and core not in _STOPWORDS)
+        for core in cores
+    )
+
+
 def is_support_word(text: str) -> bool:
     """Palavra de apoio (artigo, preposicao, pronome curto...): fica pequena."""
     core = _core_word(text)
@@ -177,6 +311,12 @@ def mark_emphasis(blocks: list[CaptionBlock], options: ProcessingOptions) -> Non
                 word.emphasis = index == chosen
                 word.scale = scale if index in content else 1.0
             continue
+        if enabled and getattr(options, "caption_merge_words", False):
+            # uma unidade por tela: colorir todas nao destacaria nenhuma
+            for word in block.words:
+                word.emphasis = is_strong_text(word.text)
+                word.scale = scale if word.emphasis else 1.0
+            continue
         chosen = keyword_index(block.words) if enabled else None
         for index, word in enumerate(block.words):
             word.emphasis = index == chosen
@@ -193,13 +333,35 @@ def layout_blocks(
     mark_emphasis(blocks, options)
     effective = font_effective_size(font, options.caption_font_size)
     base_line = effective * 1.35
-    space = font.getlength(" ") * max(0.4, options.caption_word_spacing)
+    if options.caption_pill_opacity > 0.01:
+        # pilulas de linhas vizinhas nao podem se cobrir (escureceriam)
+        base_line = max(
+            base_line,
+            effective * 1.1 + options.caption_box_padding * 0.8 + PILL_EXTRA_H + 8,
+        )
+    space = word_gap(options, font)
+    limit = max_line_width(options, canvas_w)
     if getattr(options, "caption_layout", "line") == "stairs":
         for block in blocks:
             _layout_stairs(block, options, canvas_w, canvas_h, font, effective)
         return blocks
     for block in blocks:
-        lines = wrap_lines(block.words, options)
+        _measure(block.words, options, font)
+        lines = wrap_lines(block.words, options, limit, space)
+        if limit:
+            if len(lines) > max(1, options.caption_max_lines):
+                # a palavra-chave ampliada estourou o numero de linhas
+                for w in block.words:
+                    w.scale = min(1.0, w.scale)
+                _measure(block.words, options, font)
+                lines = wrap_lines(block.words, options, limit, space)
+            # palavra sozinha maior que a linha: encolhe o bloco inteiro
+            widest = max(_line_width(line, space) for line in lines)
+            if widest > limit:
+                fit = limit / widest
+                for w in block.words:
+                    w.scale *= fit
+                _measure(block.words, options, font)
         # linhas com palavra ampliada ficam mais altas (entrelinha justa)
         row_scales = [max(w.scale for w in line) for line in lines]
         row_heights = [
@@ -208,14 +370,12 @@ def layout_blocks(
         total_height = sum(row_heights)
         top = canvas_h - options.caption_margin_bottom - total_height
         y = top
-        for line_words, row_scale, row_h in zip(lines, row_scales, row_heights):
-            for w in line_words:
-                w.width = font.getlength(display_text(w.text, options)) * w.scale
-            line_width = sum(w.width for w in line_words) + space * max(
-                0, len(line_words) - 1
-            )
-            x = (canvas_w - line_width) / 2
+        for row, (line_words, row_scale, row_h) in enumerate(
+            zip(lines, row_scales, row_heights)
+        ):
+            x = (canvas_w - _line_width(line_words, space)) / 2
             for word in line_words:
+                word.line = row
                 word.x = x
                 # alinha a base: palavras menores descem o que a maior subiu
                 word.y = y + effective * (row_scale - word.scale)
@@ -349,7 +509,8 @@ def _layout_stairs(block, options, canvas_w, canvas_h, font, effective) -> None:
         if r:
             left += step
             # o topo visivel desta linha invade um pouco a base da anterior
-            baseline += row_h * (1.0 - STAIRS_OVERLAP)
+            overlap = float(getattr(options, "caption_stairs_overlap", STAIRS_OVERLAP))
+            baseline += row_h * (1.0 - overlap)
         visible_top = baseline - row_h
         x = left
         for w in row:
@@ -362,6 +523,16 @@ def _layout_stairs(block, options, canvas_w, canvas_h, font, effective) -> None:
             x += w.width + gap
     min_x = min(x for _, x, _ in placed)
     max_x = max(x + w.width for w, x, _ in placed)
+    limit = max_line_width(options, canvas_w)
+    if limit and max_x - min_x > limit:
+        # composicao larga demais: encolhe por igual
+        fit = limit / (max_x - min_x)
+        for w in words:
+            w.scale *= fit
+            w.width *= fit
+        placed = [(w, x * fit, y * fit) for w, x, y in placed]
+        baseline *= fit
+        min_x, max_x = min_x * fit, max_x * fit
     bottom = baseline + effective * max(w.scale for w in rows[-1]) * 0.3
     # mantem a composicao inteira dentro da tela (margem de 6%)
     margin = canvas_w * 0.06

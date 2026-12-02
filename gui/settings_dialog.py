@@ -29,12 +29,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.captions.anims import ANIMATIONS, PHASED, upcoming_mode
 from core.captions import (
     PRESETS,
     RECOMMENDED_FONTS,
+    DEFAULT_PRESET_ID,
     VIRAL_PRESETS,
     apply_preset,
     detect_active_preset,
+    visible_presets,
     list_available_fonts,
 )
 from core.captions.fonts import register_bundled_fonts
@@ -59,6 +62,19 @@ RESOLUTIONS = [
     ("720 × 1280 · HD (9:16)", 720, 1280),
     ("1440 × 2560 · 2K (9:16)", 1440, 2560),
 ]
+
+
+# Campos de legenda definidos pelo formato e sem controle proprio nos Ajustes.
+_PRESET_EXTRA_FIELDS = (
+    "caption_bold",
+    "caption_wrap_width",
+    "caption_merge_words",
+    "caption_active_text_color",
+    "caption_shadow_color",
+    "caption_pill_color",
+    "caption_pill_opacity",
+    "caption_stairs_overlap",
+)
 
 
 class ColorButton(QWidget):
@@ -377,14 +393,14 @@ class SettingsDialog(QDialog):
         self.captions_enabled_toggle = Switch("Usar legendas")
         top_bar.addWidget(self.captions_enabled_toggle)
         top_bar.addStretch(1)
-        self.preset_status_badge = label("Preset: TikTok Studio", "MiniPill")
+        self.preset_status_badge = label("", "MiniPill")
         top_bar.addWidget(self.preset_status_badge)
         left.addLayout(top_bar)
 
         left.addWidget(separator())
         left.addWidget(label("Estilos prontos", "SectionTitle"))
 
-        self.preset_grid = PresetGrid(VIRAL_PRESETS, columns=3, parent=pane)
+        self.preset_grid = PresetGrid(visible_presets(), columns=2, parent=pane)
         self.preset_grid.preset_selected.connect(self._on_preset_card_selected)
         left.addWidget(self.preset_grid)
 
@@ -406,9 +422,9 @@ class SettingsDialog(QDialog):
         grid.addWidget(_field_box("Fonte", self.caption_font), 0, 0)
 
         self.caption_font_size = QSpinBox()
-        self.caption_font_size.setRange(24, 180)
+        self.caption_font_size.setRange(24, 320)
         grid.addWidget(
-            _field_box("Tamanho (px)", self.caption_font_size, "24 – 180"),
+            _field_box("Tamanho (px)", self.caption_font_size, "24 – 320"),
             0,
             1,
         )
@@ -452,12 +468,12 @@ class SettingsDialog(QDialog):
         )
 
         self.caption_word_spacing = QDoubleSpinBox()
-        self.caption_word_spacing.setRange(0.5, 1.5)
+        self.caption_word_spacing.setRange(0.5, 3.0)
         self.caption_word_spacing.setSingleStep(0.05)
         self.caption_word_spacing.setDecimals(2)
         grid.addWidget(
             _field_box(
-                "Espaço entre palavras", self.caption_word_spacing, "0.5 – 1.5"
+                "Espaço entre palavras", self.caption_word_spacing, "0.5 – 3.0"
             ),
             3,
             1,
@@ -509,10 +525,8 @@ class SettingsDialog(QDialog):
         )
 
         self.caption_animation = QComboBox()
-        self.caption_animation.addItem("Pop / Padrão", "pop")
-        self.caption_animation.addItem("Subir e Aparecer (Rise)", "rise")
-        self.caption_animation.addItem("Borrão rápido (Blur-in)", "blur_in")
-        self.caption_animation.addItem("Cair de cima (Drop)", "drop")
+        for anim_id, anim_name in ANIMATIONS:
+            self.caption_animation.addItem(anim_name, anim_id)
         grid.addWidget(
             _field_box("Animação de entrada", self.caption_animation), 7, 0
         )
@@ -576,6 +590,20 @@ class SettingsDialog(QDialog):
             ),
             11,
             0,
+        )
+
+        # Atalho para cor + opacidade das palavras futuras: cada formato tem o seu.
+        self.caption_upcoming_mode = QComboBox()
+        for mode_id, mode_name in (
+            ("visible", "Visível, igual às outras"),
+            ("gray", "Cinza"),
+            ("dim", "Opacidade baixa"),
+            ("hidden", "Só aparece quando dita"),
+        ):
+            self.caption_upcoming_mode.addItem(mode_name, mode_id)
+        self.caption_upcoming_mode.activated.connect(self._on_upcoming_mode)
+        grid.addWidget(
+            _field_box("Palavra ainda não dita", self.caption_upcoming_mode), 12, 0
         )
 
         self.advanced_box.set_content_layout(grid)
@@ -1312,6 +1340,35 @@ class SettingsDialog(QDialog):
                 bool(options.layout_text_uppercase)
             )
 
+    def _on_upcoming_mode(self, _index: int):
+        mode = self.caption_upcoming_mode.currentData()
+        color, opacity = {
+            "visible": (self.caption_text_color.color(), 1.0),
+            "gray": ("#B4B4B4", 1.0),
+            "dim": ("#9AA0AA", 0.65),
+            "hidden": (self.caption_text_color.color(), 0.0),
+        }[mode]
+        self._syncing_preset = True
+        try:
+            self.caption_upcoming_color.set_color(color)
+            self.caption_upcoming_opacity.setValue(opacity)
+        finally:
+            self._syncing_preset = False
+        self._refresh_preview()
+
+    def _sync_upcoming_mode(self, options: ProcessingOptions):
+        """So vale onde o render usa: animacoes por palavra e karaoke em linhas."""
+        self.caption_upcoming_mode.setCurrentIndex(
+            max(0, self.caption_upcoming_mode.findData(upcoming_mode(options)))
+        )
+        self.caption_upcoming_mode.setEnabled(
+            options.caption_animation in PHASED
+            or (
+                options.caption_karaoke_mode == "cumulative"
+                and options.caption_animation != "rise"
+            )
+        )
+
     def _draft_options(self) -> ProcessingOptions:
         draft = ProcessingOptions.from_dict(self.options.to_dict())
         self._write_into(draft)
@@ -1322,6 +1379,7 @@ class SettingsDialog(QDialog):
             return
         draft = self._draft_options()
         self._sync_font_samples(draft)
+        self._sync_upcoming_mode(draft)
         if hasattr(self, "preview_widget"):
             self.preview_widget.set_options(draft)
         if hasattr(self, "format_preview"):
@@ -1364,12 +1422,16 @@ class SettingsDialog(QDialog):
         )
         if answer != QMessageBox.Yes:
             return
-        self._load(ProcessingOptions())
+        self._load(apply_preset(ProcessingOptions(), DEFAULT_PRESET_ID))
         if getattr(self, "status_hint", None) is not None:
             self.status_hint.setText("Padrões restaurados e salvos.")
         self._refresh_preview()
 
     def _load_caption_fields(self, options: ProcessingOptions):
+        # campos do formato sem controle proprio na tela: viajam junto
+        self._preset_extras = {
+            name: getattr(options, name) for name in _PRESET_EXTRA_FIELDS
+        }
         self.captions_enabled_toggle.setChecked(options.captions_enabled)
         font_name = (options.caption_font or "Arial").strip()
         if isinstance(self.caption_font, FontComboBox):
@@ -1523,6 +1585,8 @@ class SettingsDialog(QDialog):
             or self.caption_font.currentText().strip()
             or "Arial"
         )
+        for name, value in self._preset_extras.items():
+            setattr(options, name, value)
         options.caption_font_size = self.caption_font_size.value()
         options.caption_text_color = self.caption_text_color.color()
         options.caption_highlight_color = self.caption_highlight_color.color()

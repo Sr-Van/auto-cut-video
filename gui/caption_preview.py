@@ -11,8 +11,11 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 
+from core.captions.anims import PHASED
 from core.captions.fonts import font_effective_size, load_font
 from core.captions.layout import (
+    PILL_EXTRA_H,
+    PILL_EXTRA_W,
     _glyph_metrics,
     cap_metrics,
     display_text,
@@ -38,7 +41,11 @@ def qt_family_for(font, fallback: str) -> str:
 
         fid = QFontDatabase.addApplicationFont(path)
         families = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
-        _QT_FAMILIES[path] = families[0] if families else fallback
+        # peso proprio (ex.: "Montserrat Black") tem familia propria no Qt
+        if fallback in families or not families:
+            _QT_FAMILIES[path] = fallback
+        else:
+            _QT_FAMILIES[path] = families[0]
     return _QT_FAMILIES[path]
 
 
@@ -55,7 +62,7 @@ def sample_block(options: ProcessingOptions, sample_words: list[str]):
         for i, t in enumerate(sample_words)
     ]
     family = qt_family_for(font, family)
-    blocks = group_words(words, options)
+    blocks = group_words(words, options, font, options.width)
     if not blocks:
         return None, font, family, bold
     layout_blocks(blocks[:1], options, options.width, options.height, font)
@@ -105,6 +112,33 @@ def draw_caption(
     painter.scale(scale, scale)
     painter.setRenderHint(QPainter.Antialiasing)
 
+    boxes = [
+        highlight_box(word, word.width, options, effective, metrics)
+        for word in block.words
+    ]
+    if options.caption_pill_opacity > 0.01:
+        rows: dict[int, list[int]] = {}
+        for index, word in enumerate(block.words):
+            rows.setdefault(word.line, []).append(index)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(_color(options.caption_pill_color, options.caption_pill_opacity))
+        for row in rows.values():
+            x0 = min(boxes[i][0] - boxes[i][2] / 2 for i in row) - PILL_EXTRA_W / 2
+            x1 = max(boxes[i][0] + boxes[i][2] / 2 for i in row) + PILL_EXTRA_W / 2
+            h = max(boxes[i][3] for i in row) + PILL_EXTRA_H
+            r = min(options.caption_corner_radius + PILL_EXTRA_H / 2, h / 2)
+            painter.drawRoundedRect(
+                QRectF(x0, boxes[row[0]][1] - h / 2, x1 - x0, h), r, r
+            )
+    phased = options.caption_animation in PHASED
+    if options.caption_animation == "slam":
+        center = QPointF(
+            sum(b[0] for b in boxes) / len(boxes), boxes[0][1]
+        )
+        painter.translate(center)
+        painter.rotate(-3)
+        painter.translate(-center)
+
     for index, word in enumerate(block.words):
         fs = size * (word.scale or 1.0)
         em_px = font_effective_size(font, fs)
@@ -139,7 +173,9 @@ def draw_caption(
                 painter.strokePath(path, pen)
 
         if shadow > 0:
-            if outline_w > 0 and shadow < 3:
+            if options.caption_shadow_color:
+                shadow_c = _color(options.caption_shadow_color)
+            elif outline_w > 0 and shadow < 3:
                 shadow_c = _color(options.caption_outline_color)
             else:
                 shadow_c = _color("#000000", 0.45)
@@ -155,12 +191,18 @@ def draw_caption(
             pen.setJoinStyle(Qt.RoundJoin)
             painter.strokePath(path, pen)
 
-        if word.emphasis:
+        opacity_fill = 1.0
+        if phased and index > active and 0.01 < options.caption_upcoming_opacity:
+            fill = options.caption_upcoming_color
+            opacity_fill = options.caption_upcoming_opacity
+        elif phased and index == active and (has_box or hl_hex.upper() != text_hex.upper()):
+            fill = (options.caption_active_text_color or text_hex) if has_box else hl_hex
+        elif word.emphasis:
             fill = emph_hex
         elif is_active and not has_box and hl_hex.upper() != text_hex.upper():
             fill = hl_hex
         else:
             fill = text_hex
-        painter.fillPath(path, _color(fill))
+        painter.fillPath(path, _color(fill, opacity_fill))
 
     painter.restore()

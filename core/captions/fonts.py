@@ -58,6 +58,7 @@ RECOMMENDED_FONTS = [
     "Univers",
     "Inter",
     "Montserrat",
+    "Montserrat Black",
     "Poppins",
     "Futura",
     "Nexa",
@@ -109,6 +110,39 @@ _FONT_INDEX: dict[str, dict[str, str]] | None = None
 _SYSTEM_FONT_NAMES: list[str] | None = None
 
 
+def legacy_family(path: str) -> str:
+    """Nome da familia no estilo antigo (nameID 1), ex.: "Montserrat Black".
+
+    O Pillow agrupa todos os pesos em "Montserrat"; e por este nome que o
+    libass encontra um peso que nao seja Regular/Bold.
+    """
+    import struct
+
+    try:
+        with open(path, "rb") as fh:
+            header = fh.read(12)
+            for _ in range(struct.unpack(">H", header[4:6])[0]):
+                rec = fh.read(16)
+                if rec[:4] == b"name":
+                    offset, length = struct.unpack(">II", rec[8:16])
+                    break
+            else:
+                return ""
+            fh.seek(offset)
+            data = fh.read(length)
+        _fmt, count, strings = struct.unpack(">HHH", data[:6])
+        for i in range(count):
+            platform, _enc, _lang, name_id, size, start = struct.unpack(
+                ">HHHHHH", data[6 + 12 * i : 18 + 12 * i]
+            )
+            if platform == 3 and name_id == 1:
+                begin = strings + start
+                return data[begin : begin + size].decode("utf-16-be").strip()
+    except Exception:
+        return ""
+    return ""
+
+
 def build_font_index() -> dict[str, dict[str, str]]:
     """Indexa as famílias .ttf/.otf instaladas no computador (regular e bold)."""
     global _FONT_INDEX, _SYSTEM_FONT_NAMES
@@ -156,6 +190,16 @@ def build_font_index() -> dict[str, dict[str, str]]:
                 slot.setdefault(kind, fpath)
                 if not italic:
                     display_names.setdefault(key, family.strip())
+                if not exact:
+                    # peso proprio (Black, Light...): tambem pelo nome completo
+                    weighted = legacy_family(fpath)
+                    if weighted and weighted.lower() != key:
+                        suffix = "_italic" if italic else ""
+                        own = index.setdefault(weighted.lower(), {})
+                        own.setdefault(f"bold{suffix}", fpath)
+                        own.setdefault(f"regular{suffix}", fpath)
+                        if not italic:
+                            display_names.setdefault(weighted.lower(), weighted)
 
     for slot in index.values():
         for kind in ("regular", "bold", "regular_italic", "bold_italic"):
@@ -293,6 +337,10 @@ def load_font(font_name: str, bold: bool, size: int, italic: bool = False):
             family, style = font.getname()
         except Exception:
             family, style = font_name, "Bold" if bold else "Regular"
+        requested = (font_name or "").strip().lower()
+        if requested != family.lower() and requested == legacy_family(path).lower():
+            # o arquivo ja e o peso pedido: sem negrito por cima
+            return font, legacy_family(path), False, os.path.dirname(path)
         return (
             font,
             family,

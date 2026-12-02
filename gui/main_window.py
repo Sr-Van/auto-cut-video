@@ -31,6 +31,8 @@ from core.captions.presets import (
     VIRAL_PRESETS,
     apply_preset,
     detect_active_preset,
+    replacement_for,
+    visible_presets,
 )
 from core.layouts import LAYOUTS, get_layout, missing_requirements
 from core import metrics as run_metrics
@@ -596,10 +598,10 @@ class MainWindow(QMainWindow):
         body.addLayout(self.preset_row)
         self.preset_cards: dict[str, CompactPresetCard] = {}
         self._shown_presets: list[str] = []
-        self.more_presets_button = QPushButton(f"Ver todos ({len(VIRAL_PRESETS)}) →")
+        self.more_presets_button = QPushButton(f"Ver todos ({len(visible_presets())}) →")
         self.more_presets_button.setObjectName("MoreCard")
         self.more_presets_button.setCursor(Qt.PointingHandCursor)
-        self.more_presets_button.setFixedHeight(76)
+        self.more_presets_button.setFixedHeight(CompactPresetCard.HEIGHT)
         self.more_presets_button.setToolTip("Todos os estilos e ajustes finos de fonte, cor e posição")
         self.more_presets_button.clicked.connect(
             lambda: self.open_settings(SettingsDialog.PAGE_CAPTION)
@@ -608,6 +610,21 @@ class MainWindow(QMainWindow):
             "Estilo personalizado em uso (ajustado em Ajustes → Legenda).", "Faint"
         )
         body.addWidget(self.custom_preset_note)
+        # formato antigo em uso: oferece o equivalente, nunca troca sozinho
+        self.replace_preset_row = QWidget()
+        replace_row = QHBoxLayout(self.replace_preset_row)
+        replace_row.setContentsMargins(0, 0, 0, 0)
+        replace_row.setSpacing(8)
+        self.replace_preset_note = label("", "Faint")
+        replace_row.addWidget(self.replace_preset_note)
+        self.replace_preset_button = QPushButton("")
+        self.replace_preset_button.setObjectName("Ghost")
+        self.replace_preset_button.setCursor(Qt.PointingHandCursor)
+        self.replace_preset_button.clicked.connect(self._replace_old_preset)
+        replace_row.addWidget(self.replace_preset_button)
+        replace_row.addStretch(1)
+        self.replace_preset_row.setVisible(False)
+        body.addWidget(self.replace_preset_row)
         col.addWidget(self.caption_body)
 
         self.caption_off_note = label(
@@ -615,7 +632,7 @@ class MainWindow(QMainWindow):
             "Faint",
         )
         col.addWidget(self.caption_off_note)
-        self._build_preset_strip(list(VIRAL_PRESETS)[:QUICK_PRESETS_SHOWN])
+        self._build_preset_strip(list(visible_presets())[:QUICK_PRESETS_SHOWN])
         return frame
 
     def _build_preset_strip(self, preset_ids: list[str]):
@@ -1252,6 +1269,11 @@ class MainWindow(QMainWindow):
         self._save_options()
         self._refresh_summary()
 
+    def _replace_old_preset(self):
+        newer = replacement_for(detect_active_preset(self.options))
+        if newer is not None:
+            self.select_quick_preset(newer.id)
+
     def select_quick_preset(self, preset_id: str):
         if preset_id not in VIRAL_PRESETS:
             return
@@ -1369,8 +1391,14 @@ class MainWindow(QMainWindow):
 
         # Estilos visiveis: garante que o estilo em uso aparece na faixa.
         if is_preset and active_preset_id not in self._shown_presets:
-            shown = list(VIRAL_PRESETS)[: QUICK_PRESETS_SHOWN - 1] + [active_preset_id]
+            shown = list(visible_presets())[: QUICK_PRESETS_SHOWN - 1] + [active_preset_id]
             self._build_preset_strip(shown)
+
+        newer = replacement_for(active_preset_id)
+        self.replace_preset_row.setVisible(newer is not None)
+        if newer is not None:
+            self.replace_preset_note.setText(f"{preset_name} tem uma versão nova.")
+            self.replace_preset_button.setText(f"Trocar por {newer.name}")
 
         self._syncing_quick = True
         try:
