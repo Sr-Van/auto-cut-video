@@ -39,6 +39,47 @@ def _extract_youtube_id(url: str) -> str | None:
     return match.group(1) if match else None
 
 
+class _SilentLogger:
+    """Engole a saida do yt-dlp (o `quiet` nao cala os `ERROR:`)."""
+
+    def _ignore(self, _msg):
+        pass
+
+    debug = info = warning = error = _ignore
+
+
+def fetch_video_title(url: str, timeout_s: float = 15.0) -> str:
+    """Titulo do video pelos metadados do yt-dlp, sem baixar nada.
+
+    Usa `process=False` (nao resolve formatos), entao e uma unica requisicao a
+    pagina. Tenta sem cookies e depois com cookies.txt; cookies de navegador
+    ficam de fora por serem lentos. Retorna "" em qualquer falha: o titulo e
+    so cosmetico e nunca deve atrapalhar o corte.
+    """
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+        "socket_timeout": timeout_s,
+        "logger": _SilentLogger(),
+    }
+    strategies = [s for s in _cookie_strategies() if "cookiesfrombrowser" not in s]
+    for cookie_opts in strategies:
+        try:
+            with yt_dlp.YoutubeDL({**opts, **cookie_opts}) as ydl:
+                info = ydl.extract_info(url, download=False, process=False) or {}
+        except Exception as e:  # noqa: BLE001
+            if _is_auth_error(e):
+                continue
+            logger.debug("Falha ao obter titulo de %s: %s", url, e)
+            return ""
+        title = (info.get("title") or "").strip()
+        if title:
+            return title
+    return ""
+
+
 def _find_existing_download(diretorio_saida: str, video_id: str | None) -> str | None:
     if not video_id:
         return None

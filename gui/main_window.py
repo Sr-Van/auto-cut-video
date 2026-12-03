@@ -45,6 +45,7 @@ from gui.performance_view import PerformanceView
 from gui.projects_dialog import ProjectsDialog
 from gui.settings_dialog import SettingsDialog
 from gui.thumbnails import FrameLoader, poster_pixmap
+from gui.workers import TitleFetcher
 from gui.widgets import (
     CollapsibleBox,
     CompactPresetCard,
@@ -183,6 +184,14 @@ class MainWindow(QMainWindow):
         self._stage_text = ""
 
         self.frames = FrameLoader(self)
+        self.titles = TitleFetcher(self)
+        self.titles.fetched.connect(self._on_video_title)
+        self._title_url = ""
+        # Busca o titulo logo que o link e colado; espera a digitacao parar.
+        self._title_debounce = QTimer(self)
+        self._title_debounce.setSingleShot(True)
+        self._title_debounce.setInterval(400)
+        self._title_debounce.timeout.connect(self._prefetch_title)
         self.frames.loaded.connect(self._on_frame_loaded)
         self._thumb_targets: dict[str, list] = {}
         self.controller = PipelineController(self)
@@ -991,7 +1000,9 @@ class MainWindow(QMainWindow):
                 "Isso não parece um link. Cole um endereço como https://www.youtube.com/watch?v=…"
             )
         elif state == "ok":
-            self.source_hint.setText("✓ Link reconhecido. Pressione Enter para gerar os cortes.")
+            self.source_hint.setText(
+                "✓ Link reconhecido · buscando o título…  Pressione Enter para gerar os cortes."
+            )
         else:
             self.source_hint.setText(
                 "Links do YouTube ou arquivos MP4, MKV, MOV, AVI, WEBM, M4V  ·  "
@@ -1003,6 +1014,21 @@ class MainWindow(QMainWindow):
         self.source_hint.style().unpolish(self.source_hint)
         self.source_hint.style().polish(self.source_hint)
         self._update_process_enabled()
+        if state == "ok":
+            self._title_debounce.start()
+        else:
+            self._title_debounce.stop()
+
+    def _linked_url(self) -> str:
+        """Link do campo, no mesmo formato usado ao iniciar o corte ('' se nao valido)."""
+        if link_state(self.video_link.text()) != "ok":
+            return ""
+        return normalize_link(self.video_link.text())
+
+    def _prefetch_title(self):
+        url = self._linked_url()
+        if url:
+            self.titles.request(url)
 
     def _active_source(self) -> tuple[str | None, str | None]:
         """Retorna (yt_link, video_path): o arquivo escolhido tem prioridade."""
@@ -1506,9 +1532,13 @@ class MainWindow(QMainWindow):
         )
         self.pipe_steps[3].set_hint(caption_hint)
         if video_path:
+            self._title_url = ""
             self.run_source_title.setText(Path(video_path).name)
         else:
-            self.run_source_title.setText(yt_link or "")
+            # Mostra o link ate o yt-dlp devolver o titulo (ver _on_video_title).
+            self._title_url = yt_link or ""
+            self.run_source_title.setText(self._title_url)
+            self.titles.request(self._title_url)
         active_preset_id = detect_active_preset(self.options)
         cap = (
             VIRAL_PRESETS[active_preset_id].name
@@ -1525,6 +1555,21 @@ class MainWindow(QMainWindow):
         self._run_started = time.monotonic()
         self._clock.start()
         self._show_page(PAGE_RUN)
+
+    def _on_video_title(self, url: str, title: str):
+        # Respostas de um link que ja saiu do campo/da tela sao ignoradas.
+        if url == self._linked_url():
+            if title:
+                self.source_hint.setText(
+                    f"✓ {title}  ·  Pressione Enter para gerar os cortes."
+                )
+            else:
+                self.source_hint.setText(
+                    "✓ Link reconhecido. Pressione Enter para gerar os cortes."
+                )
+        if title and url == self._title_url:
+            self.run_source_title.setText(title)
+            self.run_source_title.setToolTip(f"{title}\n{url}")
 
     def process(self):
         if self.worker is not None:
