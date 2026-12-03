@@ -4,11 +4,21 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+from core.paths import (  # noqa: F401  (reexportados para o resto do app)
+    BASE_DIR,
+    COOKIES_FILE,
+    DATA_DIR,
+    ENV_FILE,
+    OUTPUT_DIR,
+    PROJECTS_REGISTRY_FILE,
+    TEMP_DIR,
+    migrate_legacy_data,
+)
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-ENV_FILE = BASE_DIR / ".env"
-OUTPUT_DIR = BASE_DIR / "output"
+# As chaves ficam em %LOCALAPPDATA%\CaniCortes\.env; o .env antigo da pasta do
+# codigo e copiado para la na primeira execucao.
+migrate_legacy_data()
+load_dotenv(ENV_FILE)
 
 # Catalogo de provedores compativeis com o padrao OpenAI (/chat/completions).
 PROVIDERS_CATALOG: dict[str, dict] = {

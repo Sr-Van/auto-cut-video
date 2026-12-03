@@ -6,7 +6,7 @@ from threading import Event
 
 from core import ai_analyzer, audio, cache, downloader, layouts, metrics as run_metrics
 from core import transcriber, video_ops
-from core.config import BASE_DIR, OUTPUT_DIR
+from core.config import OUTPUT_DIR, TEMP_DIR
 from core.exceptions import PipelineCancelledError, check_cancelled
 from core.options import ProcessingOptions
 from utils.normalize import normalize_clips
@@ -36,7 +36,7 @@ def _monotonic_emitter(progress_callback, floor: int):
 
 def _cleanup_temp_residuals(temp_dir: Path | None = None) -> None:
     """Remove arquivos temporarios residuais (.part, .ytdl, autocut_*) em temp/."""
-    target = temp_dir or (BASE_DIR / "temp")
+    target = temp_dir or TEMP_DIR
     if not target.exists():
         return
     for pattern in ("*.part", "*.ytdl", "autocut_*"):

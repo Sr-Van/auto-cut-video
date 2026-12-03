@@ -4,7 +4,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from core.config import OUTPUT_DIR
+from core.config import DATA_DIR
 
 PROJECTS_REGISTRY_FILENAME = "projetos.json"
 
@@ -91,7 +91,7 @@ def update_clip_published(
 def get_projects_registry_path(registry_path: str | Path | None = None) -> Path:
     if registry_path is not None:
         return Path(registry_path)
-    return OUTPUT_DIR / PROJECTS_REGISTRY_FILENAME
+    return DATA_DIR / PROJECTS_REGISTRY_FILENAME
 
 
 def compute_average_viral_score(clips: list[dict]) -> float:

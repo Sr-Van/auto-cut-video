@@ -11,12 +11,12 @@ from threading import Event
 
 import yt_dlp
 
-from core.config import BASE_DIR
+from core.config import COOKIES_FILE, TEMP_DIR
 from core.exceptions import PipelineCancelledError, check_cancelled
 
 logger = logging.getLogger(__name__)
 
-OUTPUT_DIR = str(BASE_DIR / "temp")
+OUTPUT_DIR = str(TEMP_DIR)
 _YT_ID_RE = re.compile(
     r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})"
 )
@@ -650,7 +650,6 @@ def download_section(
     ]
 
 
-COOKIES_FILE = BASE_DIR / "cookies.txt"
 _BROWSERS = ("chrome", "firefox", "edge", "brave", "opera", "chromium")
 
 
