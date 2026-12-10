@@ -20,9 +20,9 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
 
 ## Operating Context
 
-- **Primary surface:** Desktop application built with Python and `PySide6` (`main.py`, `gui/`), structured around three main views (`Cortar`, `Projetos`, `Ajustes`), persisting user preferences via `QSettings` and project history in `output/projetos.json`.
+- **Primary surface:** Desktop application built with Python and `PySide6` (`main.py`, `gui/`), structured around three main views (`Cortar`, `Projetos`, `Ajustes`), persisting user preferences via `QSettings`. User data (API keys in `.env`, `cookies.txt`, temporary files, and the project registry `projetos.json`) lives in `%LOCALAPPDATA%\CaniCortes` (`core/paths.py`); rendered clips default to `Videos\CaniCortes`. The program folder is treated as read-only.
 - **Secondary surface:** Local web studio (`site/index.html`, `site/server.py`, currently listed in `.gitignore`) running over a local Python HTTP server against the same `core.pipeline` engine, storing browser preferences in `localStorage`.
-- **Runtime environment:** Windows workstation with `ffmpeg` and `ffprobe` on `PATH`, local `faster-whisper` inference (`device="auto"` with CUDA/CPU support), and AI provider keys loaded from `.env` or environment variables.
+- **Runtime environment:** Windows workstation with `ffmpeg` and `ffprobe` on `PATH`, local `faster-whisper` inference (`device="auto"` with CUDA/CPU support), and AI provider keys loaded from `%LOCALAPPDATA%\CaniCortes\.env` or environment variables.
 - **Platform schema note:** `## Platform` is recorded as `web` to satisfy Impeccable's schema (`web`, `ios`, `android`, `adaptive`) and support `site/`, while the primary product runtime is the Windows `PySide6` desktop app.
 
 ## Capabilities and Constraints
@@ -37,7 +37,7 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
 - **Binding constraints:**
   - 100% local processing and state: no user accounts, cloud storage, remote backend, or subscription billing.
   - Primary interface copy and workflows in Brazilian Portuguese (`PT-BR`).
-  - AI API keys are currently supplied via `.env` / environment variables rather than an in-app credential screen.
+  - AI API keys are managed in the `Ajustes` view (add, remove, test against the provider) and stored in plain text in `%LOCALAPPDATA%\CaniCortes\.env`; environment variables still work.
 - **Explicitly undecided:**
   - Standalone Windows executable packaging format (`.exe` vs running directly via Python).
   - Long-term repository status and scope of `site/` relative to the primary desktop app.
@@ -53,7 +53,7 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
 - Working core pipeline and provider rotation (`core/pipeline.py`, `core/ai_analyzer.py`, `core/render.py`, `core/captions/`, `core/providers/`).
 - Working secondary web studio (`site/index.html`, `site/server.py`, `site/README.md`).
 - Automated test suite (`tests/`).
-- Built-in viral caption preset catalog (`core/captions/presets.py`) and planning docs (`_plano_structure.md`, `_plano_captions.md`, `_plano_transicao.md`).
+- Built-in viral caption preset catalog (`core/captions/presets.py`) and planning docs (`docs/_plano_structure.md`, `docs/_plano_captions.md`, `docs/_plano_transicao.md`).
 - **Absences:** No external customer testimonials, usage analytics, or public performance benchmarks exist; future work must not fabricate them.
 
 ## Product Principles
