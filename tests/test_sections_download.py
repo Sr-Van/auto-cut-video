@@ -251,6 +251,69 @@ class TestDownloadSections(unittest.TestCase):
             self.assertIn("h264_nvenc", section_opts[0]["external_downloader_args"]["ffmpeg_o"])
             self.assertIn("libx264", section_opts[1]["external_downloader_args"]["ffmpeg_o"])
 
+    AVC1_INFO = {
+        "id": "abcdefghijk",
+        "title": "Titulo",
+        "duration": 600.0,
+        "requested_formats": [
+            {"vcodec": "avc1.64002A", "acodec": "none", "protocol": "https"},
+            {"vcodec": "none", "acodec": "mp4a.40.2", "protocol": "https"},
+        ],
+    }
+
+    def test_h264_section_is_stream_copied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = {"dir": tmp, "info": self.AVC1_INFO}
+            p1, p2 = self._patches(record)
+            with p1, p2:
+                got = downloader.download_sections(URL, [(2.0, 8.0)], tmp)
+            self.assertTrue(Path(got[(2.0, 8.0)]).is_file())
+            section_opts = [o for o in record["instances"] if "download_ranges" in o]
+            self.assertEqual(len(section_opts), 1)
+            self.assertIs(section_opts[0]["force_keyframes_at_cuts"], False)
+            self.assertNotIn("external_downloader_args", section_opts[0])
+
+    def test_stream_copy_failure_falls_back_to_encoder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = {"dir": tmp, "info": self.AVC1_INFO, "fail_first_encoder": True}
+            p1, p2 = self._patches(record)
+            with p1, p2:
+                got = downloader.download_sections(URL, [(2.0, 8.0)], tmp)
+            self.assertTrue(Path(got[(2.0, 8.0)]).is_file())
+            section_opts = [o for o in record["instances"] if "download_ranges" in o]
+            self.assertEqual(len(section_opts), 2)
+            self.assertIs(section_opts[0]["force_keyframes_at_cuts"], False)
+            self.assertIs(section_opts[1]["force_keyframes_at_cuts"], True)
+            self.assertIn("libx264", section_opts[1]["external_downloader_args"]["ffmpeg_o"])
+
+    def test_stream_copy_can_be_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = {"dir": tmp, "info": self.AVC1_INFO}
+            p1, p2 = self._patches(record)
+            with p1, p2:
+                fetcher = downloader.SectionFetcher(URL, tmp, stream_copy=False)
+                with fetcher:
+                    fetcher.get(2.0, 8.0)
+            section_opts = [o for o in record["instances"] if "download_ranges" in o]
+            self.assertIs(section_opts[0]["force_keyframes_at_cuts"], True)
+
+    def test_can_stream_copy_only_h264_aac_over_http(self):
+        ok = self.AVC1_INFO
+        self.assertTrue(downloader._can_stream_copy(ok))
+        vp9 = {"requested_formats": [
+            {"vcodec": "vp09.00.40.08", "acodec": "none", "protocol": "https"},
+            {"vcodec": "none", "acodec": "mp4a.40.2", "protocol": "https"},
+        ]}
+        self.assertFalse(downloader._can_stream_copy(vp9))
+        opus = {"requested_formats": [
+            {"vcodec": "avc1.64002A", "acodec": "none", "protocol": "https"},
+            {"vcodec": "none", "acodec": "opus", "protocol": "https"},
+        ]}
+        self.assertFalse(downloader._can_stream_copy(opus))
+        hls = {"vcodec": "avc1.64002A", "acodec": "mp4a.40.2", "protocol": "m3u8_native"}
+        self.assertFalse(downloader._can_stream_copy(hls))
+        self.assertFalse(downloader._can_stream_copy({"id": "x"}))
+
     def test_missing_output_raises_runtime_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             record = {"dir": tmp}

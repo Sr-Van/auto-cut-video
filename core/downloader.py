@@ -28,6 +28,9 @@ VIDEO_FORMAT = (
 )
 AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
 
+# Trechos em H.264 sao copiados sem recodificar; este valor no lugar do encoder
+# marca esse modo.
+SECTION_COPY = "copy"
 # Qualidade do re-encode intermediario dos trechos (o render final comprime de novo).
 SECTION_CRF = 16
 SECTION_PRESET = "veryfast"
@@ -356,6 +359,25 @@ def _section_encoder_args(encoder: str) -> list[str]:
     ]
 
 
+def _can_stream_copy(info: dict) -> bool:
+    """O trecho pode ser copiado sem recodificar: video H.264 e audio AAC por HTTP.
+
+    Com copia o yt-dlp corta no keyframe anterior e o ffmpeg marca o pre-roll para
+    descarte (edit list), entao o arquivo continua comecando em t=0 == start_s. Outros
+    codecs (AV1/VP9) ficariam mais pesados para decodificar no render; esses recodificam.
+    """
+    formats = info.get("requested_formats") or [info]
+    video = [f.get("vcodec") or "" for f in formats if f.get("vcodec") not in (None, "none")]
+    audio = [f.get("acodec") or "" for f in formats if f.get("acodec") not in (None, "none")]
+    if not video:
+        return False
+    if any(f.get("protocol") not in ("http", "https") for f in formats):
+        return False
+    return all(v.startswith("avc1") for v in video) and all(
+        a.startswith("mp4a") for a in audio
+    )
+
+
 def _detect_section_encoder(override: str = "") -> str:
     try:
         from core import render
@@ -385,6 +407,7 @@ class SectionFetcher:
         max_parallel: int = DEFAULT_MAX_PARALLEL_SECTIONS,
         total: int | None = None,
         encoder: str = "",
+        stream_copy: bool = True,
     ) -> None:
         self.url = url
         self.diretorio_saida = str(diretorio_saida)
@@ -393,6 +416,7 @@ class SectionFetcher:
         self.cancel_event = cancel_event
         self.total = total
         self.encoder = encoder
+        self.stream_copy = stream_copy
         self._lock = threading.Lock()
         self._info_lock = threading.Lock()
         self._info: dict | None = None
@@ -489,11 +513,12 @@ class SectionFetcher:
         hook = _make_progress_hook(
             self.cancel_event, partials, None, "baixando_trechos", ""
         )
-        return {
+        copy_mode = encoder == SECTION_COPY
+        opts = {
             "format": VIDEO_FORMAT,
             "download_ranges": yt_dlp.utils.download_range_func(None, [(start_s, end_s)]),
-            "force_keyframes_at_cuts": True,
-            "external_downloader_args": {"ffmpeg_o": _section_encoder_args(encoder)},
+            # sem forcar keyframes o yt-dlp usa -c copy
+            "force_keyframes_at_cuts": not copy_mode,
             "outtmpl": str(target).replace("%", "%%"),
             "merge_output_format": "mp4",
             "noplaylist": True,
@@ -503,6 +528,21 @@ class SectionFetcher:
             "progress_hooks": [hook],
             **(self.cookie_opts or {}),
         }
+        if not copy_mode:
+            opts["external_downloader_args"] = {"ffmpeg_o": _section_encoder_args(encoder)}
+        return opts
+
+    def _section_modes(self) -> list[str]:
+        """Modos a tentar, em ordem: copia, encoder detectado e libx264 (reserva)."""
+        modes = []
+        if self.stream_copy and _can_stream_copy(self._get_info()):
+            modes.append(SECTION_COPY)
+        encoder = _detect_section_encoder(self.encoder)
+        modes.append(encoder)
+        # encoder escolhido pelo usuario nao cai para software sozinho
+        if not self.encoder and encoder != "libx264":
+            modes.append("libx264")
+        return modes
 
     def _run_section(
         self, target: Path, start_s: float, end_s: float, encoder: str, partials: set[str]
@@ -519,23 +559,25 @@ class SectionFetcher:
         check_cancelled(self.cancel_event)
         Path(self.diretorio_saida).mkdir(parents=True, exist_ok=True)
         started = time.perf_counter()
-        encoder = _detect_section_encoder(self.encoder)
         partials: set[str] = set()
         try:
-            try:
-                self._run_section(target, start_s, end_s, encoder, partials)
-            except PipelineCancelledError:
-                raise
-            except Exception as exc:
-                check_cancelled(self.cancel_event)
-                if self.encoder or encoder == "libx264":
+            modes = self._section_modes()
+            for i, mode in enumerate(modes):
+                try:
+                    self._run_section(target, start_s, end_s, mode, partials)
+                    break
+                except PipelineCancelledError:
                     raise
-                logger.warning(
-                    "Encoder '%s' falhou ao baixar trecho; repetindo com libx264 (%s)",
-                    encoder,
-                    str(exc)[:200],
-                )
-                self._run_section(target, start_s, end_s, "libx264", partials)
+                except Exception as exc:
+                    check_cancelled(self.cancel_event)
+                    if i == len(modes) - 1:
+                        raise
+                    logger.warning(
+                        "Trecho com '%s' falhou; repetindo com '%s' (%s)",
+                        mode,
+                        modes[i + 1],
+                        str(exc)[:200],
+                    )
         except PipelineCancelledError:
             _cleanup_partials(partials, self.diretorio_saida)
             raise

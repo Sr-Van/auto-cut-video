@@ -314,7 +314,9 @@ class TestAnalyzerMetrics(unittest.TestCase):
 class TestSectionFetcherStats(unittest.TestCase):
     def test_counts_downloaded_and_reused_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
-            fetcher = downloader.SectionFetcher("https://example.com/v", tmp, total=2)
+            fetcher = downloader.SectionFetcher(
+                "https://example.com/v", tmp, total=2, stream_copy=False
+            )
             # um trecho ja existe no disco (reaproveitado)
             fetcher.path_for(1.0, 5.0).write_bytes(b"ja existia")
 
@@ -355,7 +357,11 @@ class TestSectionFetcherStats(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             fetcher = downloader.SectionFetcher(
-                "https://example.com/v", tmp, total=3, max_parallel=3
+                "https://example.com/v",
+                tmp,
+                total=3,
+                max_parallel=3,
+                stream_copy=False,
             )
 
             def fake_run(_self, target, *_a, **_k):
