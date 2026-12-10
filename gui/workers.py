@@ -1,7 +1,8 @@
 from threading import Event
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, QRunnable, QThread, QThreadPool, Signal
 
+from core.downloader import fetch_video_title
 from core.exceptions import PipelineCancelledError
 from core.options import ProcessingOptions
 from core.pipeline import run
@@ -87,3 +88,50 @@ class PipelineWorker(QThread):
                 self.cancelled.emit("Processamento cancelado pelo usuário.")
             else:
                 self.failed.emit(str(exc))
+
+
+class _TitleJob(QRunnable):
+    def __init__(self, fetcher: "TitleFetcher", url: str):
+        super().__init__()
+        self.fetcher, self.url = fetcher, url
+
+    def run(self):
+        title = fetch_video_title(self.url)
+        try:
+            self.fetcher.fetched.emit(self.url, title)
+        except RuntimeError:  # fetcher destruido ao fechar a janela
+            pass
+
+
+class TitleFetcher(QObject):
+    """Busca o titulo de um link em segundo plano e avisa via `fetched(url, titulo)`.
+
+    O titulo vem vazio quando a busca falha. Resultados ficam em memoria para
+    nao repetir a requisicao do mesmo link.
+    """
+
+    fetched = Signal(str, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self._cache: dict[str, str] = {}
+        self._pending: set[str] = set()
+        self.fetched.connect(self._remember)
+
+    def _remember(self, url: str, title: str) -> None:
+        self._pending.discard(url)
+        if title:
+            self._cache[url] = title
+
+    def request(self, url: str) -> None:
+        if not url:
+            return
+        if url in self._cache:
+            self.fetched.emit(url, self._cache[url])
+            return
+        if url in self._pending:
+            return
+        self._pending.add(url)
+        self.pool.start(_TitleJob(self, url))

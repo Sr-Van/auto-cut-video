@@ -7,12 +7,13 @@ from typing import TYPE_CHECKING
 import httpx
 
 from core.config import AI_BASE_URL, AI_MODELS, PROVIDERS_CATALOG, detect_provider
-from core.providers.base import BaseAIProvider, KeyTarget
+from core.providers.base import BaseAIProvider, KeyTarget, get_http_client
 from core.providers.gemini_provider import GeminiProvider
 from core.providers.groq_provider import GroqProvider
 from core.providers.ollama_provider import OllamaProvider
 from core.providers.openai_provider import (
     CerebrasProvider,
+    DeepSeekProvider,
     MistralProvider,
     OpenAIProvider,
     OpenRouterProvider,
@@ -28,6 +29,7 @@ _PROVIDER_INSTANCES: dict[str, BaseAIProvider] = {
     "groq": GroqProvider(),
     "cerebras": CerebrasProvider(),
     "mistral": MistralProvider(),
+    "deepseek": DeepSeekProvider(),
     "openai": OpenAIProvider(),
     "ollama": OllamaProvider(),
 }
@@ -113,6 +115,41 @@ def list_available_models(
             recommended = [m for m in recommended if m in live_set] or recommended
         result.append((provider_id, name, tuple(recommended + extras)))
     return result
+
+
+def check_api_key(
+    raw_key: str,
+    *,
+    client: httpx.Client | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    """Confere se a chave funciona no provedor dela.
+
+    Retorna (nome do provedor, modelos que a chave enxerga). Levanta ValueError com
+    uma mensagem para o usuario quando a chave e recusada ou o provedor nao responde.
+    """
+    provider_id, clean_key = detect_provider_and_key(raw_key)
+    if not clean_key:
+        raise ValueError("chave vazia.")
+    provider_obj = get_provider(provider_id)
+    cat = PROVIDERS_CATALOG.get(provider_id)
+    name = cat["name"] if cat else provider_obj.provider_name
+    base = (AI_BASE_URL or (cat["base_url"] if cat else provider_obj.default_base_url)).rstrip("/")
+    # a lista de modelos do OpenRouter e publica; /key e que exige uma chave valida
+    url = f"{base}/key" if provider_id == "openrouter" else f"{base}/models"
+    http = client or get_http_client()
+    try:
+        resp = http.get(url, headers=provider_obj.build_headers(clean_key), timeout=10.0)
+    except httpx.HTTPError as exc:
+        raise ValueError(f"sem resposta de {name} ({type(exc).__name__}).") from exc
+    if resp.status_code in (401, 403):
+        raise ValueError(f"{name} recusou a chave (HTTP {resp.status_code}).")
+    if resp.status_code != 200:
+        raise ValueError(f"{name} respondeu HTTP {resp.status_code}.")
+    if provider_id == "openrouter":
+        models = provider_obj.get_models(base_url=base, client=client)
+    else:
+        models = provider_obj.fetch_models(clean_key, base, client=client)
+    return name, models
 
 
 _LIVE_MODELS_CACHE: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -206,5 +243,8 @@ def resolve_targets(
                 models=models,
             )
         )
+    # o modelo escolhido pelo usuario vem antes de tudo; as demais chaves ficam de reserva
+    # na ordem original (sort estavel)
+    targets.sort(key=lambda t: not _preferred_model(options, t.provider))
     return targets
 

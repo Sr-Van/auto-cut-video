@@ -38,6 +38,7 @@ class TestPhase2Cuts(unittest.TestCase):
             cache_path=None,
             cache_key=None,
             dynamic=False,
+            cancel_event=None,
         ):
             captured["words"] = words
             captured["dynamic"] = dynamic

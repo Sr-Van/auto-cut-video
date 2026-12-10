@@ -69,6 +69,16 @@ class TestCache(unittest.TestCase):
             self.assertTrue(clip_key["word_timestamps"])
 
 
+    def test_clip_key_carries_clip_engine_so_old_caches_are_redone(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            video_file = Path(tmp_dir) / "clip_src.mp4"
+            video_file.write_bytes(b"0123456789")
+            clip_key = cache.make_clip_key(str(video_file), 1.0, 5.0, "turbo", "pt", "auto")
+            full_key = cache.make_key(str(video_file), "turbo", "pt", "auto", True)
+            self.assertEqual(clip_key["engine"], cache.CLIP_ENGINE)
+            self.assertNotIn("engine", full_key)
+
+
 if __name__ == "__main__":
     unittest.main()
 

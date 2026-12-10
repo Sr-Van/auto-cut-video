@@ -31,15 +31,21 @@ from core.captions.presets import (
     VIRAL_PRESETS,
     apply_preset,
     detect_active_preset,
+    replacement_for,
+    visible_presets,
 )
 from core.layouts import LAYOUTS, get_layout, missing_requirements
+from core import metrics as run_metrics
 from core.options import ProcessingOptions
 from gui import theme
+from gui.theme import APP_NAME, app_icon
 from gui.clip_card import ClipCard
 from gui.controllers.pipeline_controller import PipelineController
+from gui.performance_view import PerformanceView
 from gui.projects_dialog import ProjectsDialog
 from gui.settings_dialog import SettingsDialog
 from gui.thumbnails import FrameLoader, poster_pixmap
+from gui.workers import TitleFetcher
 from gui.widgets import (
     CollapsibleBox,
     CompactPresetCard,
@@ -62,10 +68,10 @@ PAGE_CONFIG, PAGE_RUN, PAGE_RESULTS = 0, 1, 2
 
 # (titulo, dica, etapas do pipeline que pertencem a esta linha)
 PIPE_STEPS = [
-    ("Preparando o vídeo", "download e extração do áudio", {"baixando", "audio", "iniciando", "upload"}),
+    ("Preparando o vídeo", "download e extração do áudio", {"baixando", "baixando_audio", "audio", "iniciando", "upload"}),
     ("Transcrevendo", "transformando a fala em texto", {"transcricao"}),
     ("Analisando com IA", "escolhendo os melhores momentos", {"analise", "normalizacao", "revisao"}),
-    ("Renderizando cortes", "vídeo vertical 9:16", {"corte", "clipes"}),
+    ("Renderizando cortes", "vídeo vertical 9:16", {"corte", "clipes", "baixando_trechos"}),
     ("Relatório", "títulos e descrições", {"relatorio"}),
 ]
 
@@ -74,6 +80,7 @@ STAGE_LABELS = {
     "iniciando": "Iniciando",
     "upload": "Preparando o vídeo",
     "baixando": "Baixando vídeo",
+    "baixando_audio": "Baixando áudio",
     "audio": "Extraindo áudio",
     "transcricao": "Transcrevendo",
     "analise": "Analisando com IA",
@@ -81,6 +88,7 @@ STAGE_LABELS = {
     "revisao": "Aguardando sua revisão",
     "corte": "Cortando clipes",
     "clipes": "Renderizando cortes",
+    "baixando_trechos": "Baixando trechos do vídeo",
     "relatorio": "Gerando relatório",
     "concluido": "Concluído",
 }
@@ -160,7 +168,8 @@ def _plural(n: int, one: str, many: str) -> str:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AutoCortesBR")
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
         self.resize(1280, 840)
         self.setMinimumSize(980, 660)
         self.video_path = None
@@ -175,6 +184,14 @@ class MainWindow(QMainWindow):
         self._stage_text = ""
 
         self.frames = FrameLoader(self)
+        self.titles = TitleFetcher(self)
+        self.titles.fetched.connect(self._on_video_title)
+        self._title_url = ""
+        # Busca o titulo logo que o link e colado; espera a digitacao parar.
+        self._title_debounce = QTimer(self)
+        self._title_debounce.setSingleShot(True)
+        self._title_debounce.setInterval(400)
+        self._title_debounce.timeout.connect(self._prefetch_title)
         self.frames.loaded.connect(self._on_frame_loaded)
         self._thumb_targets: dict[str, list] = {}
         self.controller = PipelineController(self)
@@ -218,6 +235,10 @@ class MainWindow(QMainWindow):
         self.main_stack.addWidget(self.workspace_view)  # 0
         self.main_stack.addWidget(self.projects_view)   # 1
         self.main_stack.addWidget(self.settings_view)   # 2
+        self.performance_view = PerformanceView(
+            lambda: run_metrics.history_path(self.output_dir)
+        )
+        self.main_stack.addWidget(self.performance_view)  # 3
         root_layout.addWidget(self.main_stack, 1)
 
         self.setCentralWidget(root)
@@ -245,13 +266,15 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 10, 20, 10)
         layout.setSpacing(10)
 
-        mark = QLabel("▶")
+        mark = QLabel()
         mark.setObjectName("BrandMark")
         mark.setAlignment(Qt.AlignCenter)
-        mark.setFixedSize(24, 24)
+        mark.setFixedSize(28, 28)
+        mark.setPixmap(app_icon().pixmap(28, 28))
+        mark.setToolTip(APP_NAME)
         layout.addWidget(mark)
 
-        brand = QLabel("AutoCortes")
+        brand = QLabel(APP_NAME)
         brand.setObjectName("Brand")
         layout.addWidget(brand)
         layout.addSpacing(18)
@@ -268,11 +291,13 @@ class MainWindow(QMainWindow):
         self.workspace_button = QPushButton("Cortar")
         self.projects_button = QPushButton("Projetos")
         self.settings_button = QPushButton("Ajustes")
+        self.performance_button = QPushButton("Desempenho")
         for idx, (btn, key) in enumerate(
             (
                 (self.workspace_button, "Ctrl+1"),
                 (self.projects_button, "Ctrl+2"),
                 (self.settings_button, "Ctrl+3"),
+                (self.performance_button, "Ctrl+4"),
             )
         ):
             btn.setObjectName("NavTab")
@@ -305,6 +330,8 @@ class MainWindow(QMainWindow):
             self.projects_view.refresh_projects()
         elif index == 2:
             self.settings_view.reload_options(self.options)
+        elif index == 3:
+            self.performance_view.refresh()
         self.main_stack.setCurrentIndex(index)
 
     def _set_header_status(self, text: str, state: str = "idle"):
@@ -580,10 +607,10 @@ class MainWindow(QMainWindow):
         body.addLayout(self.preset_row)
         self.preset_cards: dict[str, CompactPresetCard] = {}
         self._shown_presets: list[str] = []
-        self.more_presets_button = QPushButton(f"Ver todos ({len(VIRAL_PRESETS)}) →")
+        self.more_presets_button = QPushButton(f"Ver todos ({len(visible_presets())}) →")
         self.more_presets_button.setObjectName("MoreCard")
         self.more_presets_button.setCursor(Qt.PointingHandCursor)
-        self.more_presets_button.setFixedHeight(76)
+        self.more_presets_button.setFixedHeight(CompactPresetCard.HEIGHT)
         self.more_presets_button.setToolTip("Todos os estilos e ajustes finos de fonte, cor e posição")
         self.more_presets_button.clicked.connect(
             lambda: self.open_settings(SettingsDialog.PAGE_CAPTION)
@@ -592,6 +619,21 @@ class MainWindow(QMainWindow):
             "Estilo personalizado em uso (ajustado em Ajustes → Legenda).", "Faint"
         )
         body.addWidget(self.custom_preset_note)
+        # formato antigo em uso: oferece o equivalente, nunca troca sozinho
+        self.replace_preset_row = QWidget()
+        replace_row = QHBoxLayout(self.replace_preset_row)
+        replace_row.setContentsMargins(0, 0, 0, 0)
+        replace_row.setSpacing(8)
+        self.replace_preset_note = label("", "Faint")
+        replace_row.addWidget(self.replace_preset_note)
+        self.replace_preset_button = QPushButton("")
+        self.replace_preset_button.setObjectName("Ghost")
+        self.replace_preset_button.setCursor(Qt.PointingHandCursor)
+        self.replace_preset_button.clicked.connect(self._replace_old_preset)
+        replace_row.addWidget(self.replace_preset_button)
+        replace_row.addStretch(1)
+        self.replace_preset_row.setVisible(False)
+        body.addWidget(self.replace_preset_row)
         col.addWidget(self.caption_body)
 
         self.caption_off_note = label(
@@ -599,7 +641,7 @@ class MainWindow(QMainWindow):
             "Faint",
         )
         col.addWidget(self.caption_off_note)
-        self._build_preset_strip(list(VIRAL_PRESETS)[:QUICK_PRESETS_SHOWN])
+        self._build_preset_strip(list(visible_presets())[:QUICK_PRESETS_SHOWN])
         return frame
 
     def _build_preset_strip(self, preset_ids: list[str]):
@@ -958,7 +1000,9 @@ class MainWindow(QMainWindow):
                 "Isso não parece um link. Cole um endereço como https://www.youtube.com/watch?v=…"
             )
         elif state == "ok":
-            self.source_hint.setText("✓ Link reconhecido. Pressione Enter para gerar os cortes.")
+            self.source_hint.setText(
+                "✓ Link reconhecido · buscando o título…  Pressione Enter para gerar os cortes."
+            )
         else:
             self.source_hint.setText(
                 "Links do YouTube ou arquivos MP4, MKV, MOV, AVI, WEBM, M4V  ·  "
@@ -970,6 +1014,21 @@ class MainWindow(QMainWindow):
         self.source_hint.style().unpolish(self.source_hint)
         self.source_hint.style().polish(self.source_hint)
         self._update_process_enabled()
+        if state == "ok":
+            self._title_debounce.start()
+        else:
+            self._title_debounce.stop()
+
+    def _linked_url(self) -> str:
+        """Link do campo, no mesmo formato usado ao iniciar o corte ('' se nao valido)."""
+        if link_state(self.video_link.text()) != "ok":
+            return ""
+        return normalize_link(self.video_link.text())
+
+    def _prefetch_title(self):
+        url = self._linked_url()
+        if url:
+            self.titles.request(url)
 
     def _active_source(self) -> tuple[str | None, str | None]:
         """Retorna (yt_link, video_path): o arquivo escolhido tem prioridade."""
@@ -1162,6 +1221,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+1", lambda: nav(0)),
             ("Ctrl+2", lambda: nav(1)),
             ("Ctrl+3", lambda: nav(2)),
+            ("Ctrl+4", lambda: nav(3)),
         ]
         self._shortcuts = []
         for seq, fn in bindings:
@@ -1234,6 +1294,11 @@ class MainWindow(QMainWindow):
         self.options.review_before_render = bool(checked)
         self._save_options()
         self._refresh_summary()
+
+    def _replace_old_preset(self):
+        newer = replacement_for(detect_active_preset(self.options))
+        if newer is not None:
+            self.select_quick_preset(newer.id)
 
     def select_quick_preset(self, preset_id: str):
         if preset_id not in VIRAL_PRESETS:
@@ -1352,8 +1417,14 @@ class MainWindow(QMainWindow):
 
         # Estilos visiveis: garante que o estilo em uso aparece na faixa.
         if is_preset and active_preset_id not in self._shown_presets:
-            shown = list(VIRAL_PRESETS)[: QUICK_PRESETS_SHOWN - 1] + [active_preset_id]
+            shown = list(visible_presets())[: QUICK_PRESETS_SHOWN - 1] + [active_preset_id]
             self._build_preset_strip(shown)
+
+        newer = replacement_for(active_preset_id)
+        self.replace_preset_row.setVisible(newer is not None)
+        if newer is not None:
+            self.replace_preset_note.setText(f"{preset_name} tem uma versão nova.")
+            self.replace_preset_button.setText(f"Trocar por {newer.name}")
 
         self._syncing_quick = True
         try:
@@ -1461,9 +1532,13 @@ class MainWindow(QMainWindow):
         )
         self.pipe_steps[3].set_hint(caption_hint)
         if video_path:
+            self._title_url = ""
             self.run_source_title.setText(Path(video_path).name)
         else:
-            self.run_source_title.setText(yt_link or "")
+            # Mostra o link ate o yt-dlp devolver o titulo (ver _on_video_title).
+            self._title_url = yt_link or ""
+            self.run_source_title.setText(self._title_url)
+            self.titles.request(self._title_url)
         active_preset_id = detect_active_preset(self.options)
         cap = (
             VIRAL_PRESETS[active_preset_id].name
@@ -1480,6 +1555,21 @@ class MainWindow(QMainWindow):
         self._run_started = time.monotonic()
         self._clock.start()
         self._show_page(PAGE_RUN)
+
+    def _on_video_title(self, url: str, title: str):
+        # Respostas de um link que ja saiu do campo/da tela sao ignoradas.
+        if url == self._linked_url():
+            if title:
+                self.source_hint.setText(
+                    f"✓ {title}  ·  Pressione Enter para gerar os cortes."
+                )
+            else:
+                self.source_hint.setText(
+                    "✓ Link reconhecido. Pressione Enter para gerar os cortes."
+                )
+        if title and url == self._title_url:
+            self.run_source_title.setText(title)
+            self.run_source_title.setToolTip(f"{title}\n{url}")
 
     def process(self):
         if self.worker is not None:
@@ -1621,6 +1711,7 @@ class MainWindow(QMainWindow):
             QApplication.alert(self)
 
     def on_finished(self, result: dict):
+        self._refresh_performance()
         self.set_busy(False)
         self._clock.stop()
         clips = result.get("clips", [])
@@ -1674,7 +1765,14 @@ class MainWindow(QMainWindow):
         else:
             self.controller.submit_review([])
 
+    def _refresh_performance(self) -> None:
+        try:
+            self.performance_view.refresh()
+        except Exception:  # noqa: BLE001 - o historico nunca deve atrapalhar o fim da execucao
+            pass
+
     def on_cancelled(self, message: str):
+        self._refresh_performance()
         self.set_busy(False)
         self._clock.stop()
         self._run_started = 0.0
@@ -1692,6 +1790,7 @@ class MainWindow(QMainWindow):
         self._show_page(PAGE_CONFIG)
 
     def on_failed(self, error: str):
+        self._refresh_performance()
         self.set_busy(False)
         self._clock.stop()
         self._run_started = 0.0
@@ -1743,13 +1842,23 @@ class MainWindow(QMainWindow):
             card.published_changed.connect(self._on_result_published_changed)
             self.results_grid.add(card)
 
-    def _on_clip_posted(self, path: str, index: int):
-        body = (
-            f"O arquivo do corte #{index + 1} está selecionado na pasta — é só arrastar "
-            "para a página de envio. Depois de postar, clique em “Marcar como publicado”."
-            if path and Path(path).is_file()
-            else "O arquivo deste corte não foi encontrado; envie manualmente."
-        )
+    def _on_clip_posted(self, path: str, index: int, marked: bool = False):
+        n = index + 1
+        if not (path and Path(path).is_file()):
+            body = (
+                "O arquivo deste corte não foi encontrado; envie manualmente. "
+                "Nada foi marcado como publicado."
+            )
+        elif marked:
+            body = (
+                f"Corte #{n} marcado como publicado. O arquivo está selecionado na "
+                "pasta, é só arrastar. Para desfazer: ⋯ → Desmarcar publicado."
+            )
+        else:
+            body = (
+                f"O arquivo do corte #{n} está selecionado na pasta, é só arrastar. "
+                "Ele continua marcado como publicado."
+            )
         self.toast.show_message(
             "Abrimos o YouTube Studio e o TikTok Studio no navegador.", body, icon="↗"
         )
@@ -1757,6 +1866,7 @@ class MainWindow(QMainWindow):
     def _on_result_published_changed(self, index: int, published: bool):
         if self.report_path and Path(self.report_path).exists():
             update_clip_published(self.report_path, index, published)
+            self.projects_view.sync_report(self.report_path)
 
     def _result_folder(self):
         for path in self.clip_paths:

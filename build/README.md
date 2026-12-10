@@ -1,4 +1,4 @@
-# Empacotamento Windows (`AutoCortesBR.exe`)
+# Empacotamento Windows (`CaniCortes.exe`)
 
 ## Pré-requisitos
 1. Python 3.11+ com dependências de desenvolvimento instaladas:
@@ -13,11 +13,12 @@ Na raiz do repositório:
 pyinstaller --clean --noconfirm build/autocortes.spec
 ```
 
-A saída será gerada em `dist/AutoCortesBR/AutoCortesBR.exe` já contendo:
+A saída será gerada em `dist/CaniCortes/CaniCortes.exe` já contendo:
 - `assets/fonts/` (fontes embutidas das legendas virais)
 - `core/models/` (modelos ONNX de detecção facial YuNet)
+- `gui/assets/` (ícone da caninana, também usado como ícone do `.exe`, e SVGs da interface)
 
 ## Verificação pós-build
-- Execute `dist\AutoCortesBR\AutoCortesBR.exe`.
+- Execute `dist\CaniCortes\CaniCortes.exe`.
 - Configure sua chave de API direto em **Ajustes → Cortes & IA → Chaves de API (.env)**.
 - Caso `ffmpeg`/`ffprobe` não estejam no `PATH`, o app exibirá um aviso claro na tela inicial.

@@ -55,8 +55,10 @@ class TestCaptionsPresets(unittest.TestCase):
             "capcut_keyword",
             "capcut_keyword_neon",
         }
-        self.assertEqual(set(VIRAL_PRESETS.keys()), expected_ids)
-        self.assertEqual(len(PRESETS), 13)
+        # os antigos continuam reconhecidos, fora da grade
+        self.assertLessEqual(expected_ids, set(VIRAL_PRESETS.keys()))
+        self.assertTrue(all(VIRAL_PRESETS[pid].hidden for pid in expected_ids))
+        self.assertEqual(len(PRESETS), len(VIRAL_PRESETS))
 
         for preset_id, preset in VIRAL_PRESETS.items():
             self.assertIsInstance(preset, CaptionPreset)
@@ -211,7 +213,7 @@ class TestCaptionsPresets(unittest.TestCase):
 
     def test_gui_widgets_and_settings_dialog_integration(self) -> None:
         grid = PresetGrid(VIRAL_PRESETS)
-        self.assertEqual(len(grid.cards), 13)
+        self.assertEqual(len(grid.cards), len(VIRAL_PRESETS))
 
         box = CollapsibleBox("Configurações Avançadas", expanded=False)
         self.assertFalse(box.is_expanded())

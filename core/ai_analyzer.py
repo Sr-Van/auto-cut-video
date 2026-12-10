@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import random
 import time
-from threading import Event
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event, Lock
 from typing import TYPE_CHECKING
 
 import httpx
@@ -11,6 +12,7 @@ from core.config import (
     AI_BACKOFF_BASE,
     AI_BACKOFF_MAX,
     AI_MAX_ATTEMPTS,
+    AI_MAX_PARALLEL,
     API_KEYS,
     MAX_CLIP_DURATION,
     MAX_CLIPS,
@@ -590,11 +592,37 @@ def _post_completion(
     )
 
 
+def _record_attempt(
+    metrics, target, model, seconds: float, result: str, block_index, http=None
+) -> None:
+    metrics.add_attempt(
+        target.provider_name or target.provider,
+        model,
+        seconds,
+        result,
+        bloco=block_index,
+        http=http,
+    )
+
+
+def _winner_notes(metrics, target, model, call_info: dict) -> dict:
+    """Provedor/modelo/esforco do primeiro bloco aceito (os demais ficam nas tentativas)."""
+    if metrics.get_note("analise", "provedor"):
+        return {}
+    return {
+        "provedor": target.provider_name or target.provider,
+        "modelo": model,
+        "esforco_aplicado": call_info.get("reasoning_applied", ""),
+    }
+
+
 def _call_with_schema_fallback(
     target: KeyTarget,
     model: str,
     system_prompt: str,
     transcript_block: str,
+    reasoning_effort: str = "",
+    info: dict | None = None,
 ) -> dict:
     """Delega a chamada e o fallback de schema ao provedor obtido via factory."""
     provider = get_provider(target.provider)
@@ -608,6 +636,8 @@ def _call_with_schema_fallback(
         fallback_instruction=SCHEMA_FALLBACK_INSTRUCTION,
         temperature=TEMPERATURA,
         client=_get_http_client(),
+        reasoning_effort=reasoning_effort,
+        info=info,
     )
 
 
@@ -622,6 +652,7 @@ def analyze(
     max_clip_duration: int | None = None,
     options: ProcessingOptions | None = None,
     cancel_event: Event | None = None,
+    metrics=None,
 ) -> list[dict]:
     check_cancelled(cancel_event)
 
@@ -648,11 +679,18 @@ def analyze(
             "Nenhuma API key configurada. Defina API_KEY, API_KEYS ou API_KEY_1 no .env."
         )
 
+    reasoning_effort = str(getattr(options, "ai_reasoning_effort", "") or "")
+    if metrics is not None:
+        metrics.set_providers(targets)
+        metrics.note("analise", esforco_pedido=reasoning_effort)
+
     eff_max_clips = max_clips if max_clips is not None else MAX_CLIPS
     pause_gap = float(getattr(options, "pause_gap", 1.5) if options else 1.5)
     chunks = split_segments_into_chunks(segments, pause_gap=pause_gap)
     if not chunks:
         return []
+    if metrics is not None:
+        metrics.note("analise", blocos=len(chunks))
 
     system_prompt = build_rules(
         focus=focus,
@@ -673,31 +711,116 @@ def analyze(
             max_clips=max_clips,
             cancel_event=cancel_event,
             percent=50,
+            reasoning_effort=reasoning_effort,
+            metrics=metrics,
+            block_index=1,
         )
 
-    all_clips: list[dict] = []
     total_chunks = len(chunks)
-    for idx, chunk in enumerate(chunks, start=1):
+    state = _SharedKeyState()
+    progress_lock = Lock()
+    done = [0]
+
+    def current_pct() -> int:
+        with progress_lock:
+            return 50 + int(14 * done[0] / total_chunks)
+
+    def run_chunk(idx: int, chunk) -> list[dict]:
         check_cancelled(cancel_event)
-        pct = 50 + int(14 * (idx - 1) / total_chunks)
+        if state.stop.is_set():
+            return []
         _emit_retry(
             progress_callback,
             f"Analisando parte {idx}/{total_chunks} do vídeo...",
-            percent=pct,
+            percent=current_pct(),
         )
-        block = build_transcript_block(chunk)
-        chunk_clips = _analyze_single_block(
-            block,
-            system_prompt,
-            targets,
-            progress_callback=progress_callback,
-            min_viral_score=min_viral_score,
-            max_clips=max_clips,
-            cancel_event=cancel_event,
-            percent=pct,
-        )
-        all_clips.extend(chunk_clips)
+        try:
+            clips = _analyze_single_block(
+                build_transcript_block(chunk),
+                system_prompt,
+                _rotate_targets(targets, idx - 1),
+                progress_callback=progress_callback,
+                min_viral_score=min_viral_score,
+                max_clips=max_clips,
+                cancel_event=cancel_event,
+                percent=current_pct(),
+                reasoning_effort=reasoning_effort,
+                metrics=metrics,
+                block_index=idx,
+                state=state,
+            )
+        except BaseException:
+            # sinaliza ja: o proximo bloco da fila nao pode comecar a gastar cota
+            state.stop.set()
+            raise
+        with progress_lock:
+            done[0] += 1
+        return clips
+
+    results: dict[int, list[dict]] = {}
+    # modelo local (Ollama) divide a mesma maquina: em paralelo so atrapalha
+    workers = 1 if targets[0].provider == "ollama" else AI_MAX_PARALLEL
+    executor = ThreadPoolExecutor(
+        max_workers=max(1, min(workers, total_chunks)), thread_name_prefix="analise"
+    )
+    try:
+        futures = {
+            executor.submit(run_chunk, idx, chunk): idx
+            for idx, chunk in enumerate(chunks, start=1)
+        }
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+    except BaseException:
+        state.stop.set()
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise
+    executor.shutdown(wait=True)
+
+    all_clips = [clip for idx in sorted(results) for clip in results[idx]]
     return _dedupe_chunk_clips(all_clips, eff_max_clips)
+
+
+class _SharedKeyState:
+    """Chaves descartadas e em espera, divididas entre os blocos em paralelo.
+
+    Sem isso cada bloco redescobriria o mesmo 401/429. Modelos indisponiveis ficam por
+    bloco: um limite de tokens por minuto pode atingir um bloco e nao outro.
+    """
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.stop = Event()
+        self.dropped: set[tuple[str, str]] = set()
+        self.cooldown: dict[tuple[str, str], float] = {}
+
+    def drop(self, key_id: tuple[str, str]) -> None:
+        with self.lock:
+            self.dropped.add(key_id)
+
+    def is_dropped(self, key_id: tuple[str, str]) -> bool:
+        with self.lock:
+            return key_id in self.dropped
+
+    def cool_until(self, key_id: tuple[str, str], when: float) -> None:
+        with self.lock:
+            self.cooldown[key_id] = max(when, self.cooldown.get(key_id, 0.0))
+
+    def ready_at(self, key_id: tuple[str, str]) -> float:
+        with self.lock:
+            return self.cooldown.get(key_id, 0.0)
+
+    def dropped_count(self) -> int:
+        with self.lock:
+            return len(self.dropped)
+
+
+def _rotate_targets(targets: list[KeyTarget], shift: int) -> list[KeyTarget]:
+    """Reveza as chaves do primeiro provedor entre os blocos; a prioridade nao muda."""
+    lead = 1
+    while lead < len(targets) and targets[lead].provider == targets[0].provider:
+        lead += 1
+    shift %= lead
+    return targets[shift:lead] + targets[:shift] + targets[lead:]
 
 
 def _analyze_single_block(
@@ -710,7 +833,12 @@ def _analyze_single_block(
     max_clips: int | None = None,
     cancel_event: Event | None = None,
     percent: int = 50,
+    reasoning_effort: str = "",
+    metrics=None,
+    block_index: int | None = None,
+    state: _SharedKeyState | None = None,
 ) -> list[dict]:
+    state = state or _SharedKeyState()
 
     # Intercala chaves e modelos em rodadas:
     # Rodada 0: (Chave 1, Modelo 1), (Chave 2, Modelo 1), ...
@@ -722,8 +850,6 @@ def _analyze_single_block(
             if m_idx < len(target.models):
                 schedule.append((target, target.models[m_idx]))
 
-    dropped_keys: set[tuple[str, str]] = set()
-    cooldown_keys: dict[tuple[str, str], float] = {}
     dead_models: set[tuple[str, str]] = set()
     overloaded_models: set[tuple[str, str]] = set()
 
@@ -739,22 +865,24 @@ def _analyze_single_block(
 
         for target, model in schedule:
             check_cancelled(cancel_event)
+            if state.stop.is_set():  # outro bloco ja falhou: nao gasta cota a toa
+                return []
 
             if attempt >= max_attempts:
                 break
-            if target.id in dropped_keys:
+            if state.is_dropped(target.id):
                 continue
             model_key = (target.provider, model)
             if model_key in dead_models or model_key in overloaded_models:
                 continue
 
             # Se a chave esta em cooldown temporario (RPM)
-            ready_at = cooldown_keys.get(target.id, 0.0)
+            ready_at = state.ready_at(target.id)
             now = time.monotonic()
             if ready_at > now:
                 # Na primeira passagem, se houver outra chave livre, pula sem dormir!
                 other_free = any(
-                    t.id not in dropped_keys and cooldown_keys.get(t.id, 0.0) <= now
+                    not state.is_dropped(t.id) and state.ready_at(t.id) <= now
                     for t in targets
                 )
                 if pass_num == 0 and other_free:
@@ -773,21 +901,58 @@ def _analyze_single_block(
                 percent=percent,
             )
 
+            call_info: dict = {}
+            t_call = time.perf_counter()
+            call_seconds: float | None = None
             try:
-                data = _call_with_schema_fallback(
-                    target, model, system_prompt, block
-                )
+                if reasoning_effort:
+                    data = _call_with_schema_fallback(
+                        target,
+                        model,
+                        system_prompt,
+                        block,
+                        reasoning_effort=reasoning_effort,
+                        info=call_info,
+                    )
+                else:
+                    data = _call_with_schema_fallback(
+                        target, model, system_prompt, block
+                    )
+                call_seconds = time.perf_counter() - t_call  # so a chamada a IA
                 check_cancelled(cancel_event)
-                return _filter_by_score(
+                clips = _filter_by_score(
                     data.get("clips", []),
                     min_score=min_viral_score,
                     max_clips=max_clips,
                 )
+                # so depois de tudo certo: um filtro que falha nao vira "ok" + "erro"
+                if metrics is not None:
+                    _record_attempt(
+                        metrics, target, model, call_seconds, "ok", block_index
+                    )
+                    metrics.note(
+                        "analise",
+                        **_winner_notes(metrics, target, model, call_info),
+                    )
+                return clips
             except PipelineCancelledError:
                 raise
             except Exception as exc:
                 check_cancelled(cancel_event)
                 last_error = exc
+                if metrics is not None:
+                    code = _status_code(exc)
+                    _record_attempt(
+                        metrics,
+                        target,
+                        model,
+                        call_seconds
+                        if call_seconds is not None
+                        else time.perf_counter() - t_call,
+                        str(code) if code in (413, 429) else "erro",
+                        block_index,
+                        http=code,
+                    )
 
                 # 1) Chave invalida (401/403) -> descarta a chave permanentemente
                 if _is_auth_error(exc):
@@ -795,7 +960,7 @@ def _analyze_single_block(
                         progress_callback,
                         f"Chave {_key_label(target.api_key)} ({target.provider_name}) inválida; trocando...",
                     )
-                    dropped_keys.add(target.id)
+                    state.drop(target.id)
                     continue
 
                 # 2) Transcrição grande demais para o TPM/contexto desse modelo (ex.: Groq 413)
@@ -823,10 +988,10 @@ def _analyze_single_block(
                             progress_callback,
                             f"Cota diária esgotada na chave {_key_label(target.api_key)} ({target.provider_name}); trocando de chave...",
                         )
-                        dropped_keys.add(target.id)
+                        state.drop(target.id)
                     else:
                         wait = _wait_seconds(attempt, _retry_after_seconds(exc))
-                        cooldown_keys[target.id] = time.monotonic() + wait
+                        state.cool_until(target.id, time.monotonic() + wait)
                         _emit_retry(
                             progress_callback,
                             f"Limite por minuto em {_key_label(target.api_key)} ({target.provider_name}); alternando...",
@@ -851,7 +1016,7 @@ def _analyze_single_block(
                 dead_models.add(model_key)
                 continue
 
-        if len(dropped_keys) >= len({t.id for t in targets}):
+        if state.dropped_count() >= len({t.id for t in targets}):
             break
 
     detalhe = f" Último erro: {last_error}" if last_error else ""

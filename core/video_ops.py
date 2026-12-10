@@ -3,20 +3,36 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Event
+from typing import NamedTuple
 
 from core import audio, cache, captions, framing, layouts, render, transcriber
 from core.config import OUTPUT_DIR
 from core.exceptions import (
-    PipelineCancelledError,
     check_cancelled,
     run_cmd,
     run_interruptible_cmd,
 )
 from core.options import ProcessingOptions
 from utils.timefmt import clamp_seconds, hhmmss_to_seconds, seconds_to_hhmmss
+
+
+# (indice do clipe, cut_start abs, cut_end abs) -> (arquivo que contem a janela, offset_s).
+# Tempo local no arquivo = tempo absoluto - offset_s.
+SourceResolver = Callable[[int, float, float], tuple[str, float]]
+
+
+class _Source(NamedTuple):
+    """Fonte de um clipe: arquivo de midia (possivelmente so o trecho) + linha do tempo."""
+
+    local_path: str
+    offset: float = 0.0
+    audio_path: str | None = None  # audio completo (timeline absoluta) p/ retranscrever
+    source_hash: str | None = None  # hash pre-calculado da fonte (chaves de cache)
 
 
 def _require_ffmpeg() -> str:
@@ -72,10 +88,23 @@ def cut_clip(
     out_path: str,
     padding_s: float = 0.3,
     cancel_event: Event | None = None,
+    *,
+    offset: float = 0.0,
 ) -> str:
+    """Corta a janela (tempos absolutos) em copy-mode.
+
+    `offset` != 0: `video_path` e um trecho cujo t=0 equivale ao tempo absoluto `offset`.
+    """
     check_cancelled(cancel_event)
     ffmpeg = _require_ffmpeg()
     cut_start, cut_end = _cut_window(start, end, total_duration, padding_s)
+    if offset:
+        local_start = cut_start - offset
+        if abs(local_start) < 0.05:
+            # o trecho baixado ja e exatamente a janela: so copia
+            shutil.copyfile(video_path, out_path)
+            return out_path
+        cut_start, cut_end = local_start, cut_end - offset
 
     cmd = [
         ffmpeg,
@@ -120,8 +149,13 @@ def _transcribe_clip_words(
     index: int,
     options: ProcessingOptions,
     cancel_event: Event | None = None,
+    *,
+    source_hash: str | None = None,
 ) -> list[captions.CaptionWord]:
-    """Retranscreve so o trecho do clipe (timing local, mais preciso) com cache."""
+    """Retranscreve so o trecho do clipe (timing local, mais preciso) com cache.
+
+    `video_path` e a midia completa (video ou audio) na linha do tempo absoluta.
+    """
     check_cancelled(cancel_event)
     cache_dir = out_dir / ".cache"
     key = cache.make_clip_key(
@@ -131,8 +165,9 @@ def _transcribe_clip_words(
         options.whisper_model,
         options.language,
         options.whisper_compute_type,
+        source_hash=source_hash,
     )
-    win_tag = cache.window_hash(video_path, cut_start, cut_end)
+    win_tag = cache.window_hash(video_path, cut_start, cut_end, source_hash=source_hash)
     path = cache.clip_transcript_path(cache_dir, win_tag)
 
     segments = cache.load_transcript_file(path, key)
@@ -176,6 +211,8 @@ def _clip_words(
     options: ProcessingOptions,
     segments,
     cancel_event: Event | None = None,
+    *,
+    source_hash: str | None = None,
 ):
     if options.caption_transcribe_mode == "clip":
         return _transcribe_clip_words(
@@ -186,6 +223,7 @@ def _clip_words(
             index,
             options=options,
             cancel_event=cancel_event,
+            source_hash=source_hash,
         )
     if segments:
         return captions.words_in_window(segments, cut_start, cut_end)
@@ -201,12 +239,22 @@ def _process_vertical(
     segments,
     index,
     cancel_event: Event | None = None,
+    source: _Source | None = None,
     warn_callback=None,
 ):
     check_cancelled(cancel_event)
+    # Tempos ABSOLUTOS (palavras, chaves de cache, metadados); o arquivo de render pode
+    # ser so um trecho -> seeks usam tempos LOCAIS (absoluto - offset).
     cut_start, cut_end = _cut_window(
         clip["start"], clip["end"], total_duration, options.padding_s
     )
+    src = source or _Source(video_path)
+    local_path = src.local_path
+    local_start = cut_start - src.offset
+    local_end = cut_end - src.offset
+    words_media = src.audio_path or video_path
+    shash = src.source_hash
+    hash_kw = {"source_hash": shash} if shash else {}
 
     layout = layouts.get_layout(options.layout_id)
     band_text = (
@@ -219,7 +267,7 @@ def _process_vertical(
     need_words = bool(options.captions_enabled or layout.dynamic)
     words = (
         _clip_words(
-            video_path,
+            words_media,
             cut_start,
             cut_end,
             Path(out_path).parent,
@@ -227,19 +275,21 @@ def _process_vertical(
             options,
             segments,
             cancel_event=cancel_event,
+            **hash_kw,
         )
         if need_words
         else []
     )
     if not words and layout.dynamic and options.caption_transcribe_mode != "clip":
         words = _transcribe_clip_words(
-            video_path,
+            words_media,
             cut_start,
             cut_end,
             Path(out_path).parent,
             index,
             options=options,
             cancel_event=cancel_event,
+            **hash_kw,
         )
 
     plan = None
@@ -253,11 +303,13 @@ def _process_vertical(
                 else []
             )
         )
-        win_tag = cache.window_hash(video_path, cut_start, cut_end)
+        win_tag = cache.window_hash(
+            words_media if shash else video_path, cut_start, cut_end, **hash_kw
+        )
         plan = framing.analyze_clip(
-            video_path,
-            cut_start,
-            cut_end,
+            local_path,
+            local_start,
+            local_end,
             words=speech_words,
             want_cam=any(s.kind in ("cam", "content") for s in layout.slots),
             dynamic=layout.dynamic,
@@ -265,11 +317,12 @@ def _process_vertical(
                 Path(out_path).parent / ".cache", win_tag
             ),
             cache_key={
-                "video": cache.video_hash(video_path),
+                "video": shash or cache.video_hash(video_path),
                 "window": [round(cut_start, 3), round(cut_end, 3)],
                 "layout": layout.id,
                 "has_words": bool(speech_words),
             },
+            cancel_event=cancel_event,
         )
     check_cancelled(cancel_event)
     extra = {"plan": plan, "band_text": band_text}
@@ -283,9 +336,9 @@ def _process_vertical(
                 words, layouts.caption_options(options), tmp_dir
             )
             return render.render_clip(
-                video_path,
-                cut_start,
-                cut_end,
+                local_path,
+                local_start,
+                local_end,
                 out_path,
                 options=options,
                 ass_path=ass_path,
@@ -294,9 +347,9 @@ def _process_vertical(
             )
 
     return render.render_clip(
-        video_path,
-        cut_start,
-        cut_end,
+        local_path,
+        local_start,
+        local_end,
         out_path,
         options=options,
         cancel_event=cancel_event,
@@ -323,20 +376,23 @@ def _process_copy(
     segments,
     index,
     cancel_event: Event | None = None,
+    source: _Source | None = None,
 ):
+    src = source or _Source(video_path)
     return cut_clip(
-        video_path,
+        src.local_path,
         clip["start"],
         clip["end"],
         total_duration,
         out_path,
         options.padding_s,
         cancel_event=cancel_event,
+        offset=src.offset,
     )
 
 
 def cut_all(
-    video_path: str,
+    video_path: str | None,
     clips,
     total_duration: float | None = None,
     output_dir: str | None = None,
@@ -345,9 +401,26 @@ def cut_all(
     segments=None,
     progress_callback=None,
     cancel_event: Event | None = None,
+    *,
+    source_resolver: SourceResolver | None = None,
+    audio_path: str | None = None,
+    source_hash: str | None = None,
 ) -> list[str]:
+    """Renderiza todos os clipes.
+
+    `source_resolver(idx, cut_start, cut_end) -> (arquivo, offset_s)` permite que cada
+    clipe use um arquivo que contem so a sua janela (tempo local = absoluto - offset);
+    e chamado dentro do worker, entao downloads se sobrepoem ao render. Sem resolver,
+    todos usam `video_path` com offset 0. `audio_path` = audio completo na timeline
+    absoluta (retranscricao por clipe); `source_hash` = hash pre-calculado da fonte.
+    """
     check_cancelled(cancel_event)
     options = (options or ProcessingOptions.from_env_or_config()).normalize()
+
+    if video_path is None and source_resolver is None:
+        raise ValueError("Informe video_path ou source_resolver.")
+    if source_resolver is not None and (total_duration is None or output_dir is None):
+        raise ValueError("Com source_resolver, total_duration e output_dir sao obrigatorios.")
 
     if total_duration is None:
         total_duration = get_duration(video_path)
@@ -365,6 +438,17 @@ def cut_all(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     process = _process_vertical if vertical else _process_copy
+
+    if vertical and not source_hash:
+        # calculado uma vez (video_hash le 1 MB); evita rehash por clipe
+        hash_media = audio_path or video_path
+        source_hash = cache.video_hash(hash_media) if hash_media else None
+
+    if source_resolver is None:
+        fixed_path = str(video_path)
+        resolve = lambda _idx, _start, _end: (fixed_path, 0.0)  # noqa: E731
+    else:
+        resolve = source_resolver
 
     jobs = []
     used_names: set[str] = set()
@@ -385,7 +469,7 @@ def cut_all(
             suffix += 1
         used_names.add(name.lower())
         out_path = out_dir / f"{name}.mp4"
-        jobs.append((idx, clip, str(out_path)))
+        jobs.append((idx, clip, str(out_path), cut_start, cut_end))
 
     if not jobs:
         return []
@@ -394,23 +478,34 @@ def cut_all(
         if progress_callback:
             progress_callback("clipes", 70, msg)
 
+    stop = threading.Event()
+
+    def _run_job(idx, clip, out_path, cut_start, cut_end):
+        if stop.is_set():
+            return None
+        local_path, offset = resolve(idx, cut_start, cut_end)
+        check_cancelled(cancel_event)
+        if stop.is_set():
+            return None
+        source = _Source(str(local_path), float(offset), audio_path, source_hash)
+        return process(
+            video_path,
+            clip,
+            total_duration,
+            out_path,
+            options,
+            segments,
+            idx,
+            cancel_event,
+            source,
+            **({"warn_callback": _warn} if vertical else {}),
+        )
+
     max_workers = options.max_workers if vertical else None
     executor = ThreadPoolExecutor(max_workers=max_workers)
     try:
         futures = {
-            executor.submit(
-                process,
-                video_path,
-                clip,
-                total_duration,
-                out_path,
-                options,
-                segments,
-                idx,
-                cancel_event,
-                **({"warn_callback": _warn} if vertical else {}),
-            ): out_path
-            for idx, clip, out_path in jobs
+            executor.submit(_run_job, *job): job[2] for job in jobs
         }
 
         total = len(futures)
@@ -426,10 +521,12 @@ def cut_all(
                 progress_callback(
                     "clipes", percent, f"Clipes renderizados: {done}/{total}"
                 )
-    except PipelineCancelledError:
+    except BaseException:
+        # cancelamento ou erro de um job: nao deixa o executor pendurado
+        stop.set()
         executor.shutdown(wait=False, cancel_futures=True)
         raise
     else:
         executor.shutdown(wait=True)
 
-    return [results[out_path] for _, _, out_path in jobs]
+    return [results[job[2]] for job in jobs]

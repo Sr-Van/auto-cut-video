@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from threading import Event
 
@@ -18,18 +19,26 @@ def run_cmd(
     *,
     cwd: str | None = None,
     timeout: float | None = None,
-) -> subprocess.CompletedProcess[str]:
-    """Executa um subprocesso oculto no Windows com captura UTF-8 segura."""
+    text: bool = True,
+) -> subprocess.CompletedProcess:
+    """Executa um subprocesso oculto no Windows com captura UTF-8 segura.
+
+    `text=False` devolve stdout/stderr em bytes (ex.: quadros crus do ffmpeg).
+    """
     return subprocess.run(
         cmd,
         cwd=cwd,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
         creationflags=NO_WINDOW_FLAGS,
+        **_text_kwargs(text),
     )
+
+
+def _text_kwargs(text: bool) -> dict:
+    if not text:
+        return {}
+    return {"text": True, "encoding": "utf-8", "errors": "replace"}
 
 
 class PipelineCancelledError(RuntimeError):
@@ -65,23 +74,28 @@ def run_interruptible_cmd(
     cancel_event: Event | None = None,
     cwd: str | None = None,
     cleanup_path: str | Path | None = None,
+    timeout: float | None = None,
+    text: bool = True,
 ) -> subprocess.CompletedProcess:
-    """Executa um subprocesso permitindo interrupcao imediata via `cancel_event`."""
+    """Executa um subprocesso permitindo interrupcao imediata via `cancel_event`.
+
+    `timeout` encerra o processo e lanca `subprocess.TimeoutExpired`, como em
+    `subprocess.run`; `text=False` devolve a saida em bytes.
+    """
     check_cancelled(cancel_event)
 
     if cancel_event is None:
-        return run_cmd(cmd, cwd=cwd)
+        return run_cmd(cmd, cwd=cwd, timeout=timeout, text=text)
 
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         creationflags=NO_WINDOW_FLAGS,
+        **_text_kwargs(text),
     )
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
         while True:
             try:
@@ -93,6 +107,8 @@ def run_interruptible_cmd(
                     stderr=stderr,
                 )
             except subprocess.TimeoutExpired:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout) from None
                 if cancel_event.is_set():
                     proc.terminate()
                     try:

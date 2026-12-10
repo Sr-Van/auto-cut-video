@@ -6,7 +6,7 @@ como diálogo autônomo (`SettingsDialog(options)`).
 
 import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -29,12 +29,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.captions.anims import ANIMATIONS, PHASED, upcoming_mode
 from core.captions import (
     PRESETS,
     RECOMMENDED_FONTS,
+    DEFAULT_PRESET_ID,
     VIRAL_PRESETS,
     apply_preset,
     detect_active_preset,
+    visible_presets,
     list_available_fonts,
 )
 from core.captions.fonts import register_bundled_fonts
@@ -59,6 +62,19 @@ RESOLUTIONS = [
     ("720 × 1280 · HD (9:16)", 720, 1280),
     ("1440 × 2560 · 2K (9:16)", 1440, 2560),
 ]
+
+
+# Campos de legenda definidos pelo formato e sem controle proprio nos Ajustes.
+_PRESET_EXTRA_FIELDS = (
+    "caption_bold",
+    "caption_wrap_width",
+    "caption_merge_words",
+    "caption_active_text_color",
+    "caption_shadow_color",
+    "caption_pill_color",
+    "caption_pill_opacity",
+    "caption_stairs_overlap",
+)
 
 
 class ColorButton(QWidget):
@@ -140,6 +156,30 @@ def _field_box(title: str, control: QWidget, hint: str = "") -> QWidget:
     layout.addLayout(head)
     layout.addWidget(control)
     return holder
+
+
+class _KeyTestSignals(QObject):
+    done = Signal(object)
+
+
+class _KeyTestJob(QRunnable):
+    """Testa uma API key fora da thread da interface; emite (ok, provedor, modelos|erro)."""
+
+    def __init__(self, raw_key: str):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.raw_key = raw_key
+        self.signals = _KeyTestSignals()
+
+    def run(self):  # noqa: D401 - roda no pool
+        from core.providers import check_api_key
+
+        try:
+            name, models = check_api_key(self.raw_key)
+            result = (True, name, models)
+        except Exception as exc:  # noqa: BLE001
+            result = (False, "", str(exc))
+        self.signals.done.emit(result)
 
 
 class SettingsDialog(QDialog):
@@ -377,14 +417,14 @@ class SettingsDialog(QDialog):
         self.captions_enabled_toggle = Switch("Usar legendas")
         top_bar.addWidget(self.captions_enabled_toggle)
         top_bar.addStretch(1)
-        self.preset_status_badge = label("Preset: TikTok Studio", "MiniPill")
+        self.preset_status_badge = label("", "MiniPill")
         top_bar.addWidget(self.preset_status_badge)
         left.addLayout(top_bar)
 
         left.addWidget(separator())
         left.addWidget(label("Estilos prontos", "SectionTitle"))
 
-        self.preset_grid = PresetGrid(VIRAL_PRESETS, columns=3, parent=pane)
+        self.preset_grid = PresetGrid(visible_presets(), columns=2, parent=pane)
         self.preset_grid.preset_selected.connect(self._on_preset_card_selected)
         left.addWidget(self.preset_grid)
 
@@ -406,9 +446,9 @@ class SettingsDialog(QDialog):
         grid.addWidget(_field_box("Fonte", self.caption_font), 0, 0)
 
         self.caption_font_size = QSpinBox()
-        self.caption_font_size.setRange(24, 180)
+        self.caption_font_size.setRange(24, 320)
         grid.addWidget(
-            _field_box("Tamanho (px)", self.caption_font_size, "24 – 180"),
+            _field_box("Tamanho (px)", self.caption_font_size, "24 – 320"),
             0,
             1,
         )
@@ -452,12 +492,12 @@ class SettingsDialog(QDialog):
         )
 
         self.caption_word_spacing = QDoubleSpinBox()
-        self.caption_word_spacing.setRange(0.5, 1.5)
+        self.caption_word_spacing.setRange(0.5, 3.0)
         self.caption_word_spacing.setSingleStep(0.05)
         self.caption_word_spacing.setDecimals(2)
         grid.addWidget(
             _field_box(
-                "Espaço entre palavras", self.caption_word_spacing, "0.5 – 1.5"
+                "Espaço entre palavras", self.caption_word_spacing, "0.5 – 3.0"
             ),
             3,
             1,
@@ -509,10 +549,8 @@ class SettingsDialog(QDialog):
         )
 
         self.caption_animation = QComboBox()
-        self.caption_animation.addItem("Pop / Padrão", "pop")
-        self.caption_animation.addItem("Subir e Aparecer (Rise)", "rise")
-        self.caption_animation.addItem("Borrão rápido (Blur-in)", "blur_in")
-        self.caption_animation.addItem("Cair de cima (Drop)", "drop")
+        for anim_id, anim_name in ANIMATIONS:
+            self.caption_animation.addItem(anim_name, anim_id)
         grid.addWidget(
             _field_box("Animação de entrada", self.caption_animation), 7, 0
         )
@@ -576,6 +614,20 @@ class SettingsDialog(QDialog):
             ),
             11,
             0,
+        )
+
+        # Atalho para cor + opacidade das palavras futuras: cada formato tem o seu.
+        self.caption_upcoming_mode = QComboBox()
+        for mode_id, mode_name in (
+            ("visible", "Visível, igual às outras"),
+            ("gray", "Cinza"),
+            ("dim", "Opacidade baixa"),
+            ("hidden", "Só aparece quando dita"),
+        ):
+            self.caption_upcoming_mode.addItem(mode_name, mode_id)
+        self.caption_upcoming_mode.activated.connect(self._on_upcoming_mode)
+        grid.addWidget(
+            _field_box("Palavra ainda não dita", self.caption_upcoming_mode), 12, 0
         )
 
         self.advanced_box.set_content_layout(grid)
@@ -672,6 +724,29 @@ class SettingsDialog(QDialog):
         switches.addWidget(self.layout_text_uppercase)
         switches.addWidget(self.layout_band_border)
         tgrid.addLayout(switches, 2, 1)
+        self.layout_text_size = QSpinBox()
+        self.layout_text_size.setRange(30, 220)
+        self.layout_text_size.setSingleStep(5)
+        self.layout_text_size.setSuffix(" px")
+        self.layout_text_size.setToolTip(
+            "Tamanho máximo do texto (em px para 1080×1920). Se o texto não "
+            "couber, ele diminui sozinho em vez de ser cortado."
+        )
+        tgrid.addWidget(
+            _field_box("Tamanho do texto", self.layout_text_size, "máximo"), 3, 0
+        )
+        self.layout_text_margin = QSpinBox()
+        self.layout_text_margin.setRange(0, 300)
+        self.layout_text_margin.setSingleStep(10)
+        self.layout_text_margin.setSuffix(" px")
+        self.layout_text_margin.setToolTip(
+            "Espaço livre em cada lado (em px para 1080 de largura). As linhas "
+            "tracejadas na prévia mostram o limite; ~90 px evita as bordas e "
+            "os botões do YouTube Shorts."
+        )
+        tgrid.addWidget(
+            _field_box("Margem lateral", self.layout_text_margin, "por lado"), 3, 1
+        )
         col.addWidget(self.text_box)
 
         # --- Imagem auxiliar (so formatos que exigem)
@@ -747,6 +822,8 @@ class SettingsDialog(QDialog):
         self.layout_text_font.currentIndexChanged.connect(self._refresh_preview)
         self.layout_text_uppercase.toggled.connect(self._refresh_preview)
         self.layout_band_border.toggled.connect(self._refresh_preview)
+        self.layout_text_size.valueChanged.connect(self._refresh_preview)
+        self.layout_text_margin.valueChanged.connect(self._refresh_preview)
         self.aux_audio_volume.valueChanged.connect(self._refresh_preview)
         return pane
 
@@ -901,6 +978,22 @@ class SettingsDialog(QDialog):
                 "“Automático” alterna entre provedores e chaves quando um falha (recomendado)",
             )
         )
+        self.ai_reasoning_effort = QComboBox()
+        for e_label, e_val in (
+            ("Padrão do provedor", ""),
+            ("Desligado", "off"),
+            ("Baixo", "low"),
+            ("Médio", "medium"),
+            ("Alto", "high"),
+        ):
+            self.ai_reasoning_effort.addItem(e_label, e_val)
+        layout.addWidget(
+            _field_box(
+                "Esforço de raciocínio",
+                self.ai_reasoning_effort,
+                "padrão do provedor",
+            )
+        )
         layout.addWidget(separator())
         layout.addWidget(label("Chaves de API (.env)", "SectionTitle"))
 
@@ -914,7 +1007,7 @@ class SettingsDialog(QDialog):
         self.api_key_input = QLineEdit()
         self.api_key_input.setEchoMode(QLineEdit.Password)
         self.api_key_input.setPlaceholderText(
-            "Cole uma chave (AIza..., gsk_..., sk-or-..., csk-...) ou provedor:chave"
+            "Cole uma chave (AIza..., gsk_..., sk-or-..., csk-..., sk-... do DeepSeek) ou provedor:chave"
         )
         key_row.addWidget(self.api_key_input, 1)
 
@@ -956,8 +1049,8 @@ class SettingsDialog(QDialog):
 
         self.whisper_model = QComboBox()
         for w_label, w_val in (
-            ("large · máxima precisão", "large"),
-            ("turbo · rápido e preciso", "turbo"),
+            ("turbo · rápido e preciso (recomendado)", "turbo"),
+            ("large · máxima precisão, mais lento", "large"),
             ("medium · equilibrado", "medium"),
             ("small · leve", "small"),
             ("base · muito leve", "base"),
@@ -1051,7 +1144,6 @@ class SettingsDialog(QDialog):
 
     def _on_test_api_key(self) -> None:
         from core import config as core_config
-        from core.providers import build_provider
 
         raw = self.api_key_input.text().strip()
         if not raw:
@@ -1066,24 +1158,25 @@ class SettingsDialog(QDialog):
 
         self.test_api_key_btn.setEnabled(False)
         self.api_key_status.setText("Testando conexão com o provedor...")
-        try:
-            provider = build_provider(raw)
-            try:
-                models = provider.fetch_models()
-            finally:
-                provider.close()
-            if models:
-                self.api_key_status.setText(
-                    f"Conexão OK ({provider.provider_name}): {len(models)} modelo(s) disponível(is)."
-                )
-            else:
-                self.api_key_status.setText(
-                    f"Chave {provider.provider_name} não retornou modelos ativos. Verifique permissão/cota."
-                )
-        except Exception as exc:  # noqa: BLE001
-            self.api_key_status.setText(f"Falha ao testar chave: {exc}")
-        finally:
-            self.test_api_key_btn.setEnabled(True)
+        # a consulta vai a rede (ate 10 s): roda fora da thread da interface
+        self._key_test_job = _KeyTestJob(raw)
+        self._key_test_job.signals.done.connect(self._on_api_key_tested)
+        QThreadPool.globalInstance().start(self._key_test_job)
+
+    def _on_api_key_tested(self, result) -> None:
+        self._key_test_job = None
+        self.test_api_key_btn.setEnabled(True)
+        ok, name, payload = result
+        if not ok:
+            self.api_key_status.setText(f"Falha ao testar chave: {payload}")
+        elif payload:
+            self.api_key_status.setText(
+                f"Conexão OK ({name}): {len(payload)} modelo(s) disponível(is)."
+            )
+        else:
+            self.api_key_status.setText(
+                f"Chave {name} aceita, mas sem modelos ativos. Verifique permissão/cota."
+            )
 
     def _on_min_duration_changed(self, value: int):
         if (
@@ -1206,6 +1299,7 @@ class SettingsDialog(QDialog):
             self.caption_karaoke_mode,
             self.caption_layout,
             self.whisper_model,
+            self.ai_reasoning_effort,
         ):
             combo.currentIndexChanged.connect(self._refresh_preview)
             if combo.isEditable():
@@ -1270,6 +1364,35 @@ class SettingsDialog(QDialog):
                 bool(options.layout_text_uppercase)
             )
 
+    def _on_upcoming_mode(self, _index: int):
+        mode = self.caption_upcoming_mode.currentData()
+        color, opacity = {
+            "visible": (self.caption_text_color.color(), 1.0),
+            "gray": ("#B4B4B4", 1.0),
+            "dim": ("#9AA0AA", 0.65),
+            "hidden": (self.caption_text_color.color(), 0.0),
+        }[mode]
+        self._syncing_preset = True
+        try:
+            self.caption_upcoming_color.set_color(color)
+            self.caption_upcoming_opacity.setValue(opacity)
+        finally:
+            self._syncing_preset = False
+        self._refresh_preview()
+
+    def _sync_upcoming_mode(self, options: ProcessingOptions):
+        """So vale onde o render usa: animacoes por palavra e karaoke em linhas."""
+        self.caption_upcoming_mode.setCurrentIndex(
+            max(0, self.caption_upcoming_mode.findData(upcoming_mode(options)))
+        )
+        self.caption_upcoming_mode.setEnabled(
+            options.caption_animation in PHASED
+            or (
+                options.caption_karaoke_mode == "cumulative"
+                and options.caption_animation != "rise"
+            )
+        )
+
     def _draft_options(self) -> ProcessingOptions:
         draft = ProcessingOptions.from_dict(self.options.to_dict())
         self._write_into(draft)
@@ -1280,6 +1403,7 @@ class SettingsDialog(QDialog):
             return
         draft = self._draft_options()
         self._sync_font_samples(draft)
+        self._sync_upcoming_mode(draft)
         if hasattr(self, "preview_widget"):
             self.preview_widget.set_options(draft)
         if hasattr(self, "format_preview"):
@@ -1322,12 +1446,16 @@ class SettingsDialog(QDialog):
         )
         if answer != QMessageBox.Yes:
             return
-        self._load(ProcessingOptions())
+        self._load(apply_preset(ProcessingOptions(), DEFAULT_PRESET_ID))
         if getattr(self, "status_hint", None) is not None:
             self.status_hint.setText("Padrões restaurados e salvos.")
         self._refresh_preview()
 
     def _load_caption_fields(self, options: ProcessingOptions):
+        # campos do formato sem controle proprio na tela: viajam junto
+        self._preset_extras = {
+            name: getattr(options, name) for name in _PRESET_EXTRA_FIELDS
+        }
         self.captions_enabled_toggle.setChecked(options.captions_enabled)
         font_name = (options.caption_font or "Arial").strip()
         if isinstance(self.caption_font, FontComboBox):
@@ -1423,6 +1551,8 @@ class SettingsDialog(QDialog):
             self.layout_text_font.setCurrentIndex(fidx)
             self.layout_text_uppercase.setChecked(options.layout_text_uppercase)
             self.layout_band_border.setChecked(options.layout_band_border)
+            self.layout_text_size.setValue(int(options.layout_text_size))
+            self.layout_text_margin.setValue(int(options.layout_text_margin))
             self.aux_image_path.setText(options.aux_image_path)
             self.aux_audio_path.setText(options.aux_audio_path)
             self.aux_audio_volume.setValue(int(round(options.aux_audio_volume * 100)))
@@ -1439,6 +1569,8 @@ class SettingsDialog(QDialog):
             self.max_workers.setValue(options.max_workers)
 
             self.ai_model.set_value(options.ai_model)
+            e_idx = self.ai_reasoning_effort.findData(options.ai_reasoning_effort)
+            self.ai_reasoning_effort.setCurrentIndex(max(0, e_idx))
             w_model = (options.whisper_model or "turbo").strip()
             w_found = False
             for idx in range(self.whisper_model.count()):
@@ -1477,6 +1609,8 @@ class SettingsDialog(QDialog):
             or self.caption_font.currentText().strip()
             or "Arial"
         )
+        for name, value in self._preset_extras.items():
+            setattr(options, name, value)
         options.caption_font_size = self.caption_font_size.value()
         options.caption_text_color = self.caption_text_color.color()
         options.caption_highlight_color = self.caption_highlight_color.color()
@@ -1525,6 +1659,8 @@ class SettingsDialog(QDialog):
         options.layout_text_font = self.layout_text_font.currentData() or "Impact"
         options.layout_text_uppercase = self.layout_text_uppercase.isChecked()
         options.layout_band_border = self.layout_band_border.isChecked()
+        options.layout_text_size = self.layout_text_size.value()
+        options.layout_text_margin = self.layout_text_margin.value()
         options.aux_image_path = self.aux_image_path.text().strip()
         options.aux_audio_path = self.aux_audio_path.text().strip()
         options.aux_audio_volume = self.aux_audio_volume.value() / 100.0
@@ -1538,10 +1674,11 @@ class SettingsDialog(QDialog):
         options.padding_s = self.padding_s.value()
         options.max_workers = self.max_workers.value()
         options.ai_model = self.ai_model.value()
+        options.ai_reasoning_effort = self.ai_reasoning_effort.currentData() or ""
         options.whisper_model = (
             self.whisper_model.currentData()
             or self.whisper_model.currentText().strip()
-            or "large"
+            or "turbo"
         )
 
     def _apply(self):

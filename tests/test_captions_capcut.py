@@ -86,7 +86,7 @@ class CapcutPresetTests(unittest.TestCase):
         self.assertTrue(
             all("\\move(" in l and "\\alpha&HFF&\\t(0," in l for l in active)
         )
-        # so a ultima palavra de conteudo de cada cena ganha cor
+        # so a palavra mais forte de cada cena ganha cor
         emphasized = [l for l in active if "\\1c" in l]
         self.assertEqual(
             [l.rsplit("}", 1)[1] for l in emphasized], ["chama", "WhatsApp"]
@@ -103,15 +103,17 @@ class CapcutPresetTests(unittest.TestCase):
         from core.captions.models import CaptionBlock
 
         opts = _opts("capcut_keyword")
-        for text, expected in (
-            ("de recusar um convite", [["de", "recusar"], ["um", "convite"]]),
-            ("Paris pro fashion week?", [["Paris", "pro"], ["fashion"], ["week?"]]),
+        for text, expected, keyword in (
+            ("de recusar um convite", [["de", "recusar"], ["um", "convite"]], "recusar"),
+            ("Paris pro fashion week?", [["Paris", "pro"], ["fashion"], ["week?"]], "fashion"),
+            # sem palavra forte: cai na ultima de conteudo
+            ("lua pra sol", [["lua", "pra"], ["sol"]], "sol"),
         ):
             words = [CaptionWord(i, i + 0.5, t) for i, t in enumerate(text.split())]
             mark_emphasis([CaptionBlock(0, 4, words)], opts)
             rows = [[w.text for w in row] for row in stairs_rows(words)]
             self.assertEqual(rows, expected)
-            self.assertTrue(words[-1].emphasis)
+            self.assertEqual([w.text for w in words if w.emphasis], [keyword])
 
     def test_stairs_rows_step_right_and_down(self):
         import re
@@ -142,6 +144,61 @@ class CapcutPresetTests(unittest.TestCase):
         ass = build_ass(_words(), _opts("hormozi_bold"), 1080, 1920)
         self.assertNotIn("\\1c", ass.split("[Events]")[1])
         self.assertFalse(_events(ass, "Upcoming"))
+
+
+class CaptionGeometryTests(unittest.TestCase):
+    def test_scaling_elements_are_anchored_at_center(self):
+        # a escala do libass parte da ancora: \\an7 cresceria so p/ direita/baixo
+        ass = build_ass(_words(), _opts("podcast_cabrini"), 1080, 1920)
+        boxes = _events(ass, "Box")
+        self.assertTrue(boxes)
+        self.assertTrue(all("\\an5" in l and "\\fscx108" in l for l in boxes))
+        blur = _events(build_ass(_words(), _opts("capcut_glow_word"), 1080, 1920), "Phrase")
+        self.assertTrue(all("\\an5" in l for l in blur))
+        self.assertNotIn("\\org(", ass)
+
+    def test_box_is_centered_on_capitals_in_any_font(self):
+        from core.captions.fonts import font_effective_size, load_font
+        from core.captions.layout import cap_metrics, highlight_box
+
+        for family in ("Arial", "Impact", "Trebuchet MS", "Montserrat"):
+            opts = _opts("podcast_cabrini")
+            opts.caption_font = family
+            font, *_ = load_font(family, True, 70)
+            base, cap = cap_metrics(font, 70)
+            word = CaptionWord(0, 1, "HORA", x=100, y=200)
+            for scale in (1.0, 1.5):
+                word.scale = scale
+                cx, cy, w, h = highlight_box(
+                    word, 300, opts, font_effective_size(font, 70), (base, cap)
+                )
+                self.assertAlmostEqual(cx, 250)
+                top_gap = (200 + (base - cap) * scale) - (cy - h / 2)
+                bottom_gap = (cy + h / 2) - (200 + base * scale)
+                self.assertAlmostEqual(top_gap, bottom_gap, places=3, msg=family)
+                self.assertGreater(top_gap, 0, family)
+
+
+class CaptionHoldTests(unittest.TestCase):
+    def _blocks(self, spans):
+        from core.captions.layout import group_words
+
+        opts = _opts("capcut_glow_word")  # 1 palavra por bloco
+        return group_words([CaptionWord(a, b, "x") for a, b in spans], opts)
+
+    def test_hold_fills_gap_without_overlap(self):
+        blocks = self._blocks([(0.0, 0.2), (0.5, 0.6), (3.0, 3.1)])
+        self.assertAlmostEqual(blocks[0].end, 0.5)  # ate o proximo
+        self.assertAlmostEqual(blocks[1].end, 1.0)  # teto de 0,4 s
+        self.assertAlmostEqual(blocks[2].end, 3.5)
+
+    def test_simultaneous_words_all_show_without_overlap(self):
+        blocks = self._blocks([(1.0, 1.1), (1.0, 1.1), (1.0, 1.2), (1.3, 1.4)])
+        for a, b in zip(blocks, blocks[1:]):
+            self.assertLessEqual(a.end, b.start + 1e-9)
+        for block in blocks:
+            self.assertGreaterEqual(block.end - block.start, 0.05 - 1e-9)
+            self.assertGreaterEqual(block.words[0].start, block.start - 1e-9)
 
 
 class BundledFontTests(unittest.TestCase):

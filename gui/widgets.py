@@ -1,4 +1,6 @@
-"""Componentes visuais reutilizáveis e prévia vertical 9:16 do AutoCortesBR."""
+"""Componentes visuais reutilizáveis e prévia vertical 9:16 do Cani Cortes."""
+
+from pathlib import Path
 
 from PySide6.QtCore import (
     Property,
@@ -14,9 +16,11 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontDatabase,
     QFontMetricsF,
     QImage,
     QLinearGradient,
+    QMovie,
     QPainter,
     QPainterPath,
     QPen,
@@ -41,6 +45,26 @@ from PySide6.QtWidgets import (
 
 from core.options import ProcessingOptions
 from gui import theme
+
+
+_FONT_FILE_FAMILIES: dict[str, str] = {}
+
+
+def _font_family_for_file(path: str | None) -> str:
+    """Familia Qt do arquivo de fonte (registra uma vez), para a previa usar a
+    mesma fonte que o FFmpeg desenha."""
+    if not path:
+        return ""
+    if path not in _FONT_FILE_FAMILIES:
+        family = ""
+        try:
+            fid = QFontDatabase.addApplicationFont(path)
+            fams = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
+            family = fams[0] if fams else ""
+        except Exception:
+            family = ""
+        _FONT_FILE_FAMILIES[path] = family
+    return _FONT_FILE_FAMILIES[path]
 
 
 def label(text: str, name: str | None = None, wrap: bool = False) -> QLabel:
@@ -887,23 +911,55 @@ class PhonePreviewWidget(QWidget):
                     painter.fillRect(
                         QRectF(area.left(), area.bottom() - t, area.width(), t), text_color
                     )
-                font = QFont(getattr(opts, "layout_text_font", "") or opts.caption_font or "Arial")
-                font.setPixelSize(max(7, int(area.height() * 0.24)))
-                font.setBold(True)
-                painter.setFont(font)
-                painter.setPen(text_color)
                 sample = (
                     getattr(opts, "layout_custom_text", "")
                     if getattr(opts, "layout_text_source", "hook") == "custom"
                     else ""
                 ) or "O gancho do corte aparece aqui"
-                if getattr(opts, "layout_text_uppercase", False):
-                    sample = sample.upper()
-                painter.drawText(
-                    area.adjusted(6, 2, -6, -2), Qt.AlignCenter | Qt.TextWordWrap, sample
-                )
+                self._draw_band_text(painter, area, opts, sample, text_color)
             painter.restore()
             y += h
+
+    def _draw_band_text(self, painter: QPainter, area: QRectF, opts, sample: str,
+                        text_color: QColor):
+        """Desenha a faixa com a mesma quebra/tamanho do render (escala da previa)."""
+        from core.render import BAND_LINE_HEIGHT, layout_band_text
+
+        scale = area.width() / max(1, int(opts.width))
+        band_h = int(round(area.height() / scale)) if scale > 0 else 0
+        try:
+            lines, size, font_path = layout_band_text(opts, sample, band_h)
+        except Exception:
+            lines, size, font_path = [sample], int(band_h * 0.24), None
+        margin = getattr(opts, "layout_text_margin", 90) * scale * int(opts.width) / 1080.0
+        if self._in_settings and margin > 0:
+            pen = QPen(QColor(255, 255, 255, 150), 1, Qt.DashLine)
+            painter.setPen(pen)
+            for x in (area.left() + margin, area.right() - margin):
+                painter.drawLine(QPointF(x, area.top() + 1), QPointF(x, area.bottom() - 1))
+        if not lines or size <= 0:
+            return
+        family = _font_family_for_file(font_path) or (
+            getattr(opts, "layout_text_font", "") or opts.caption_font or "Arial"
+        )
+        font = QFont(family)
+        px = max(4, int(round(size * scale)))
+        font.setPixelSize(px)
+        font.setBold(True)
+        # garantia: se o Qt medir mais largo que o render, encolhe ate caber
+        avail = area.width() - 2 * margin
+        widest = max(QFontMetricsF(font).horizontalAdvance(l) for l in lines)
+        if widest > avail > 0:
+            font.setPixelSize(max(4, int(px * avail / widest)))
+        painter.setFont(font)
+        painter.setPen(text_color)
+        line_h = size * BAND_LINE_HEIGHT * scale
+        top = area.top() + (area.height() - line_h * len(lines)) / 2
+        for n, line in enumerate(lines):
+            painter.drawText(
+                QRectF(area.left(), top + n * line_h, area.width(), line_h),
+                Qt.AlignCenter, line,
+            )
 
     def _draw_caption(
         self, painter: QPainter, phone_rect: QRectF, opts: ProcessingOptions
@@ -1046,7 +1102,81 @@ class PhonePreviewWidget(QWidget):
                 cur_x += w_box + word_gap
 
 
-class PresetCard(QFrame):
+SAMPLES_DIR = Path(__file__).resolve().parent / "assets" / "captions"
+
+
+class CaptionSample(QLabel):
+    """Amostra do formato renderizada pelo proprio libass. Fica parada num quadro
+    representativo e so anima quando `play` e chamado."""
+
+    STILL_AT = 0.72  # fracao da animacao: quase toda a frase ja dita
+
+    def __init__(self, preset_id: str, height: int, parent=None):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignCenter)
+        self.setFixedHeight(height)
+        self.setObjectName("PresetStrip")
+        self.setMinimumWidth(1)
+        self.movie = QMovie(str(SAMPLES_DIR / f"{preset_id}.gif"))
+        self.movie.setCacheMode(QMovie.CacheAll)
+        self.movie.frameChanged.connect(self._show_frame)
+        self.stop()
+
+    @staticmethod
+    def available(preset_id: str) -> bool:
+        return (SAMPLES_DIR / f"{preset_id}.gif").is_file()
+
+    def _show_frame(self, *_args):
+        frame = self.movie.currentPixmap()
+        if frame.isNull():
+            return
+        self.setPixmap(
+            frame.scaled(
+                max(1, self.width()), self.height(),
+                Qt.KeepAspectRatio, Qt.SmoothTransformation,
+            )
+        )
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._show_frame()
+
+    def play(self):
+        if self.movie.state() != QMovie.Running:
+            self.movie.start()
+
+    def stop(self):
+        self.movie.stop()
+        self.movie.jumpToFrame(int(max(0, self.movie.frameCount() - 1) * self.STILL_AT))
+
+
+class _SampleHoverMixin:
+    """Anima a amostra do cartao enquanto o mouse ou o foco esta nele."""
+
+    sample: CaptionSample | None = None
+
+    def enterEvent(self, event):  # noqa: N802
+        if self.sample is not None:
+            self.sample.play()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802
+        if self.sample is not None:
+            self.sample.stop()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):  # noqa: N802
+        if self.sample is not None:
+            self.sample.play()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):  # noqa: N802
+        if self.sample is not None:
+            self.sample.stop()
+        super().focusOutEvent(event)
+
+
+class PresetCard(_SampleHoverMixin, QFrame):
     """Card compacto clicável para representar um Preset Viral de legenda."""
 
     clicked = Signal(str)
@@ -1074,6 +1204,18 @@ class PresetCard(QFrame):
         top.addWidget(tag_lbl, 0, Qt.AlignRight)
         layout.addLayout(top)
 
+        if CaptionSample.available(preset.id):
+            self.sample = CaptionSample(preset.id, 84, self)
+            layout.addWidget(self.sample)
+        else:
+            layout.addWidget(self._text_sample(preset))
+
+        desc = label(preset.description, "Faint", wrap=True)
+        layout.addWidget(desc)
+        self._apply_card_style()
+
+    @staticmethod
+    def _text_sample(preset) -> QLabel:
         sample = QLabel(preset.sample_text)
         sample.setAlignment(Qt.AlignCenter)
         sample.setFixedHeight(28)
@@ -1103,11 +1245,7 @@ class PresetCard(QFrame):
                 f"font-family: '{font_family}'; font-weight: 800; font-size: 12px; "
                 f"border: 1px solid {theme.LINE}; border-radius: 5px; padding: 2px 6px;"
             )
-        layout.addWidget(sample)
-
-        desc = label(preset.description, "Faint", wrap=True)
-        layout.addWidget(desc)
-        self._apply_card_style()
+        return sample
 
     def set_selected(self, selected: bool):
         if self._selected != bool(selected):
@@ -1393,17 +1531,23 @@ class FormatOption(_SelectableCard):
         row.addLayout(col, 1)
 
 
-class CompactPresetCard(_SelectableCard):
+class CompactPresetCard(_SampleHoverMixin, _SelectableCard):
     """Cartao compacto de estilo de legenda: nome + amostra."""
+
+    HEIGHT = 96
 
     def __init__(self, preset, parent=None):
         super().__init__(preset.id, f"Estilo de legenda {preset.name}", parent)
         self.setToolTip(preset.description)
-        self.setFixedHeight(76)
+        self.setFixedHeight(self.HEIGHT)
         col = QVBoxLayout(self)
         col.setContentsMargins(8, 7, 8, 8)
         col.setSpacing(6)
         col.addWidget(ElidedLabel(preset.name, "OptionName"))
+        if CaptionSample.available(preset.id):
+            self.sample = CaptionSample(preset.id, 54, self)
+            col.addWidget(self.sample)
+            return
         strip = QLabel(preset.sample_text)
         strip.setAlignment(Qt.AlignCenter)
         strip.setFixedHeight(34)

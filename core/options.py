@@ -14,6 +14,27 @@ from dataclasses import asdict, dataclass, fields
 from core import config as cfg
 
 
+# Aumente quando um padrao mudar e as preferencias salvas precisarem acompanhar.
+SETTINGS_VERSION = 2
+
+
+def _migrate_saved(data: dict) -> dict:
+    """Atualiza preferencias gravadas por versoes antigas do app."""
+    try:
+        version = int(data.get("settings_version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version >= SETTINGS_VERSION:
+        return data
+    data = dict(data)
+    # v2: 'large' era o padrao automatico com GPU; o padrao passou a ser 'turbo'.
+    # Quem quiser volta ao 'large' em Ajustes > Avancado e a escolha fica.
+    if data.get("whisper_model") == "large":
+        data["whisper_model"] = cfg.WHISPER_MODEL
+    data["settings_version"] = SETTINGS_VERSION
+    return data
+
+
 @dataclass
 class ProcessingOptions:
     # --- Video vertical 9:16 ---
@@ -80,6 +101,21 @@ class ProcessingOptions:
     caption_emphasis: bool = False
     caption_emphasis_color: str = "#22C55E"
     caption_emphasis_scale: float = 1.0
+    # Os padroes abaixo reproduzem o comportamento anterior a eles: preferencias
+    # salvas por versoes antigas continuam rendendo igual.
+    # Largura maxima da linha em px de 1080 (0 = quebra so por n. de palavras).
+    caption_wrap_width: int = 0
+    # Junta palavras curtas ditas em sequencia numa unidade so.
+    caption_merge_words: bool = False
+    # Cor do texto dentro da caixa da palavra ativa ("" = cor do texto).
+    caption_active_text_color: str = ""
+    # Cor da sombra ("" = automatica).
+    caption_shadow_color: str = ""
+    # Pilula atras de cada linha (opacidade 0 = sem pilula).
+    caption_pill_color: str = "#0E1016"
+    caption_pill_opacity: float = 0.0
+    # Quanto cada degrau da escada invade o anterior (fracao da altura).
+    caption_stairs_overlap: float = 0.10
 
     # --- Formato do short (core/layouts.py) e itens auxiliares ---
     layout_id: str = "center"
@@ -92,6 +128,12 @@ class ProcessingOptions:
     layout_text_font: str = "Impact"
     layout_text_uppercase: bool = True
     layout_band_border: bool = True
+    # Tamanho maximo do texto da faixa (px em 1080x1920). Ele so diminui
+    # sozinho quando o texto nao cabe; nunca corta.
+    layout_text_size: int = 110
+    # Margem lateral de seguranca por lado (px em 1080 de largura), para o
+    # texto nao encostar nas bordas/botoes do YouTube Shorts.
+    layout_text_margin: int = 90
     aux_image_path: str = ""
     aux_audio_path: str = ""
     # Volume da musica de fundo (0-1); ela abaixa sozinha quando ha voz.
@@ -111,6 +153,10 @@ class ProcessingOptions:
     # Modelo de IA preferido no formato "provedor:modelo" ("" = automatico).
     # Ele e tentado primeiro; os demais modelos continuam como reserva.
     ai_model: str = ""
+    # Esforco de raciocinio: "" = padrao do provedor, ou off/low/medium/high.
+    ai_reasoning_effort: str = cfg.AI_REASONING_EFFORT
+    # Versao das preferencias salvas (ver _migrate_saved).
+    settings_version: int = SETTINGS_VERSION
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -120,6 +166,10 @@ class ProcessingOptions:
         self.ai_model = str(self.ai_model or "").strip()
         if self.ai_model and ":" not in self.ai_model:
             self.ai_model = ""
+        effort = str(self.ai_reasoning_effort or "").strip().lower()
+        self.ai_reasoning_effort = (
+            effort if effort in ("off", "low", "medium", "high") else ""
+        )
         self.whisper_model = (
             str(self.whisper_model or "").strip() or cfg.WHISPER_MODEL
         )
@@ -139,6 +189,7 @@ class ProcessingOptions:
             self.pause_gap if self.pause_gap is not None else cfg.PAUSE_GAP
         )
         self.max_clips = max(1, int(self.max_clips or cfg.MAX_CLIPS))
+        self.max_workers = max(1, int(self.max_workers or 1))
         self.min_viral_score = max(
             0,
             min(
@@ -151,13 +202,24 @@ class ProcessingOptions:
             ),
         )
         self.focus_instruction = str(self.focus_instruction or "").strip()
+        from core.captions.anims import ANIMATION_IDS
+
         self.caption_animation = (
             str(self.caption_animation or "pop").strip().lower()
         )
         if self.caption_animation in ("rise", "rise_swing"):
             self.caption_animation = "rise"
-        elif self.caption_animation not in ("pop", "blur_in", "drop"):
+        elif self.caption_animation not in ANIMATION_IDS:
             self.caption_animation = "pop"
+        self.caption_wrap_width = max(0, min(1080, int(self.caption_wrap_width or 0)))
+        self.caption_merge_words = bool(self.caption_merge_words)
+        self.caption_active_text_color = str(self.caption_active_text_color or "").strip()
+        self.caption_shadow_color = str(self.caption_shadow_color or "").strip()
+        self.caption_pill_color = str(self.caption_pill_color or "").strip() or "#0E1016"
+        self.caption_pill_opacity = max(0.0, min(1.0, float(self.caption_pill_opacity or 0.0)))
+        self.caption_stairs_overlap = max(
+            -0.5, min(0.5, float(self.caption_stairs_overlap))
+        )
         self.caption_glow = bool(self.caption_glow)
         self.caption_glow_strength = max(0, min(30, int(self.caption_glow_strength or 0)))
         self.caption_italic = bool(self.caption_italic)
@@ -181,6 +243,8 @@ class ProcessingOptions:
             self.layout_text_source = "hook"
         self.layout_custom_text = str(self.layout_custom_text or "").strip()
         self.layout_text_font = str(self.layout_text_font or "").strip() or "Impact"
+        self.layout_text_size = max(30, min(220, int(self.layout_text_size or 110)))
+        self.layout_text_margin = max(0, min(300, int(self.layout_text_margin or 0)))
         self.aux_image_path = str(self.aux_image_path or "").strip()
         self.aux_audio_path = str(self.aux_audio_path or "").strip()
         self.aux_audio_volume = max(0.0, min(1.0, float(self.aux_audio_volume or 0.0)))
@@ -213,6 +277,10 @@ class ProcessingOptions:
             whisper_compute_type=cfg.WHISPER_COMPUTE_TYPE,
             language=cfg.LANGUAGE,
         )
+        # padrao de fabrica; quem ja tem preferencias salvas nao passa por aqui
+        from core.captions.presets import DEFAULT_PRESET_ID, apply_preset
+
+        apply_preset(opts, DEFAULT_PRESET_ID)
         if overrides:
             return cls.from_dict({**opts.to_dict(), **overrides})
         return opts.normalize()
@@ -268,9 +336,8 @@ class ProcessingOptions:
     def from_json(cls, raw) -> "ProcessingOptions":
         if not raw:
             return cls.from_env_or_config()
-        if isinstance(raw, dict):
-            return cls.from_dict(raw)
         try:
-            return cls.from_dict(json.loads(raw))
-        except (TypeError, ValueError, json.JSONDecodeError):
+            data = raw if isinstance(raw, dict) else json.loads(raw)
+            return cls.from_dict(_migrate_saved(data) if data else data)
+        except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
             return cls.from_env_or_config()

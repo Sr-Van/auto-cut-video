@@ -6,10 +6,12 @@ from core.providers.base import (
     KeyTarget,
     extract_json,
     get_http_client,
+    is_reasoning_unsupported,
     is_schema_unsupported,
     status_code_from_exc,
 )
 from core.providers.factory import (
+    check_api_key,
     detect_provider_and_key,
     get_provider,
     list_available_models,
@@ -20,6 +22,7 @@ from core.providers.groq_provider import GroqProvider
 from core.providers.ollama_provider import OllamaProvider
 from core.providers.openai_provider import (
     CerebrasProvider,
+    DeepSeekProvider,
     MistralProvider,
     OpenAIProvider,
     OpenRouterProvider,
@@ -31,6 +34,7 @@ __all__ = [
     "APIHTTPError",
     "BaseAIProvider",
     "CerebrasProvider",
+    "DeepSeekProvider",
     "GeminiProvider",
     "GroqProvider",
     "KeyTarget",
@@ -38,11 +42,13 @@ __all__ = [
     "OllamaProvider",
     "OpenAIProvider",
     "OpenRouterProvider",
+    "check_api_key",
     "detect_provider_and_key",
     "extract_json",
     "get_http_client",
     "get_openrouter_models",
     "get_provider",
+    "is_reasoning_unsupported",
     "is_schema_unsupported",
     "list_available_models",
     "reset_openrouter_cache",

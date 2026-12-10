@@ -115,6 +115,23 @@ def _report_path_of(project: dict) -> str:
     return report_path
 
 
+def _norm_path(path: str | Path | None) -> str:
+    """Caminho normalizado para comparar (resolve + minusculas)."""
+    if not path:
+        return ""
+    try:
+        return str(Path(path).resolve()).lower()
+    except OSError:
+        return str(path).lower()
+
+
+def _same_clip_data(a: dict, b: dict) -> bool:
+    """Compara dois cortes ignorando o campo `published`."""
+    return {k: v for k, v in a.items() if k != "published"} == {
+        k: v for k, v in b.items() if k != "published"
+    }
+
+
 def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
@@ -143,16 +160,26 @@ class ProjectRow(QFrame):
         self.title = ElidedLabel(name, "ProjectRowTitle")
         col.addWidget(self.title)
         date = _format_created_at(str(project.get("created_at") or ""), short=True)
-        meta = (
-            f"{date} · {_plural(self.total, 'corte', 'cortes')} · "
+        self._date = date
+        self.meta_lbl = label(self._meta_text(), "ProjectRowMeta")
+        if self.missing:
+            self.meta_lbl.setProperty("missing", "true")
+        col.addWidget(self.meta_lbl)
+
+    def _meta_text(self) -> str:
+        if self.missing:
+            return f"{self._date} · pasta não encontrada"
+        return (
+            f"{self._date} · {_plural(self.total, 'corte', 'cortes')} · "
             f"{self.published} de {self.total} publicados"
         )
-        if self.missing:
-            meta = f"{date} · pasta não encontrada"
-        meta_lbl = label(meta, "ProjectRowMeta")
-        if self.missing:
-            meta_lbl.setProperty("missing", "true")
-        col.addWidget(meta_lbl)
+
+    def set_counts(self, published: int, total: int | None = None) -> None:
+        """Atualiza contadores e o texto 'X de Y publicados' da linha."""
+        self.published = int(published)
+        if total is not None:
+            self.total = int(total)
+        self.meta_lbl.setText(self._meta_text())
 
     def has_pending(self) -> bool:
         return not self.missing and self.published < self.total
@@ -232,6 +259,15 @@ class ProjectDetail(QWidget):
         root.addWidget(self.grid)
         root.addStretch(1)
 
+    def _fill_header(self, project: dict) -> None:
+        self.title.setText(str(project.get("video_name") or "Projeto sem nome"))
+        avg = float(project.get("average_viral_score", 0.0) or 0.0)
+        self.meta.setText(
+            f"Concluído em {_format_created_at(str(project.get('created_at') or ''))}"
+            f"  ·  Nota média {avg:.1f}/10"
+        )
+        self.path.setText(str(project.get("project_dir") or "") or "—")
+
     def show_project(self, project: dict | None, empty_text: str = ""):
         self.project = dict(project) if project else None
         self.grid.clear()
@@ -248,15 +284,7 @@ class ProjectDetail(QWidget):
 
         self.report_path = _report_path_of(project)
         clips = load_report(self.report_path) if self.report_path else []
-        name = str(project.get("video_name") or "Projeto sem nome")
-        self.title.setText(name)
-        avg = float(project.get("average_viral_score", 0.0) or 0.0)
-        self.meta.setText(
-            f"Concluído em {_format_created_at(str(project.get('created_at') or ''))}"
-            f"  ·  Nota média {avg:.1f}/10"
-        )
-        project_dir = str(project.get("project_dir") or "")
-        self.path.setText(project_dir or "—")
+        self._fill_header(project)
 
         if project_folder_missing(project):
             self.count_line.setText("")
@@ -291,6 +319,52 @@ class ProjectDetail(QWidget):
             self.clip_cards.append(card)
             self.grid.add(card)
         self._update_count_line()
+
+    def sync_project(self, project: dict) -> None:
+        """Reflete o relatorio.json do disco no detalhe ja exibido.
+
+        Mesmo projeto e mesmos cortes (ignorando `published`): so atualiza os
+        cards e o contador no lugar, sem refazer miniaturas nem perder o
+        scroll. Qualquer outra diferenca reconstroi com `show_project`.
+        """
+        if not self._same_view(project):
+            self.show_project(project)
+            return
+        clips = load_report(self.report_path)
+        if not self._cards_match(clips):
+            self.show_project(project)
+            return
+        self.project = dict(project)
+        self._fill_header(project)
+        for card, clip in zip(self.clip_cards, clips):
+            published = bool(clip.get("published"))
+            if card.is_published() != published:
+                card.set_published(published, emit=False)
+        self._update_count_line()
+
+    def _same_view(self, project: dict) -> bool:
+        """True se o detalhe exibe este projeto com cards montados."""
+        if not self.project or not self.clip_cards:
+            return False
+        if str(self.project.get("project_dir") or "") != str(
+            project.get("project_dir") or ""
+        ):
+            return False
+        return _norm_path(_report_path_of(project)) == _norm_path(self.report_path)
+
+    def _cards_match(self, clips: list[dict]) -> bool:
+        from gui.clip_card import resolve_clip_file
+
+        if len(clips) != len(self.clip_cards):
+            return False
+        for card, clip in zip(self.clip_cards, clips):
+            if not _same_clip_data(card.clip, clip):
+                return False
+            path = resolve_clip_file(clip, report_path=self.report_path)
+            exists = bool(path) and Path(path).is_file()
+            if path != card.path or exists != card.file_exists:
+                return False
+        return True
 
     def _update_count_line(self):
         total = len(self.clip_cards)
@@ -505,9 +579,30 @@ class ProjectsDialog(QDialog):
         if not self.detail.project:
             return
         target = str(self.detail.project.get("project_dir") or "")
+        cards = self.detail.clip_cards
         for row in self.project_rows:
             if str(row.project.get("project_dir") or "") == target:
-                row.published = sum(1 for c in self.detail.clip_cards if c.is_published())
+                row.set_counts(sum(1 for c in cards if c.is_published()), len(cards))
+        self._update_filter_labels()
+
+    def sync_report(self, report_path: str | Path) -> None:
+        """Reflete uma mudanca feita no relatorio por outra tela (ex.: Resultados).
+
+        Atualiza a linha do projeto, os filtros e o detalhe (se for o aberto),
+        sem reconstruir a lista e sem emitir sinais de volta.
+        """
+        key = _norm_path(report_path)
+        row = next(
+            (r for r in self.project_rows if _norm_path(_report_path_of(r.project)) == key),
+            None,
+        )
+        if row is None:
+            return
+        clips = load_report(report_path)
+        if clips:
+            row.set_counts(sum(1 for c in clips if c.get("published")), len(clips))
+        if self.detail.project and _norm_path(self.detail.report_path) == key:
+            self.detail.sync_project(row.project)
         self._update_filter_labels()
 
     def _matches(self, row: ProjectRow, query: str, mode: int) -> bool:
@@ -572,6 +667,9 @@ class ProjectsDialog(QDialog):
             self.detail.project.get("project_dir") or ""
         ) != self._selected_dir:
             self.detail.show_project(row.project)
+        else:
+            # Mesmo projeto ja aberto: atualiza com o que esta no disco
+            self.detail.sync_project(row.project)
 
     def select_project(self, index: int):
         visible = [r for r in self.project_rows if not r.isHidden()]

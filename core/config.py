@@ -4,11 +4,21 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+from core.paths import (  # noqa: F401  (reexportados para o resto do app)
+    BASE_DIR,
+    COOKIES_FILE,
+    DATA_DIR,
+    ENV_FILE,
+    OUTPUT_DIR,
+    PROJECTS_REGISTRY_FILE,
+    TEMP_DIR,
+    migrate_legacy_data,
+)
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-ENV_FILE = BASE_DIR / ".env"
-OUTPUT_DIR = BASE_DIR / "output"
+# As chaves ficam em %LOCALAPPDATA%\CaniCortes\.env; o .env antigo da pasta do
+# codigo e copiado para la na primeira execucao.
+migrate_legacy_data()
+load_dotenv(ENV_FILE)
 
 # Catalogo de provedores compativeis com o padrao OpenAI (/chat/completions).
 PROVIDERS_CATALOG: dict[str, dict] = {
@@ -53,6 +63,14 @@ PROVIDERS_CATALOG: dict[str, dict] = {
             "mistral-large-latest",
         ],
     },
+    "deepseek": {
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "models": [
+            "deepseek-flash",
+            "deepseek-v4-pro",
+        ],
+    },
     "google": {
         "name": "Google AI Studio",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -70,6 +88,7 @@ _PROVIDER_ENV_MAP = [
     ("groq", ("GROQ_API_KEY", "GROQ_API_KEYS")),
     ("cerebras", ("CEREBRAS_API_KEY", "CEREBRAS_API_KEYS")),
     ("mistral", ("MISTRAL_API_KEY", "MISTRAL_API_KEYS")),
+    ("deepseek", ("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEYS")),
     ("google", ("GOOGLE_API_KEY", "GOOGLE_API_KEYS", "GEMINI_API_KEY", "GEMINI_API_KEYS")),
 ]
 
@@ -80,6 +99,11 @@ AI_MODELS = [
     for m in re.split(r"[,\s]+", os.getenv("AI_MODELS", ""))
     if m.strip()
 ]
+# Esforco de raciocinio pedido ao provedor: "" (padrao do provedor), off, low, medium ou high.
+_effort_env = os.getenv("AI_REASONING_EFFORT", "").strip().lower()
+AI_REASONING_EFFORT = (
+    _effort_env if _effort_env in ("off", "low", "medium", "high") else ""
+)
 
 
 def detect_provider(raw_key: str) -> tuple[str, str]:
@@ -102,6 +126,8 @@ def detect_provider(raw_key: str) -> tuple[str, str]:
             return "cerebras", text
         case _ if text.startswith(("AIza", "AQ.")):
             return "google", text
+        case _ if re.fullmatch(r"sk-[0-9a-f]{32}", text):
+            return "deepseek", text
         case _ if AI_PROVIDER in PROVIDERS_CATALOG:
             return AI_PROVIDER, text
         case _ if re.fullmatch(r"[A-Za-z0-9]{32}", text):
@@ -218,6 +244,8 @@ MODELO_GEMINI = MODELOS_GEMINI[0]
 
 AI_MAX_ATTEMPTS = int(os.getenv("AI_MAX_ATTEMPTS", os.getenv("GEMINI_MAX_ATTEMPTS", "4")))
 AI_TIMEOUT_S = float(os.getenv("AI_TIMEOUT_S", os.getenv("GEMINI_TIMEOUT_S", "120")))
+# Blocos de um video longo analisados ao mesmo tempo.
+AI_MAX_PARALLEL = max(1, int(os.getenv("AI_MAX_PARALLEL", "3")))
 AI_BACKOFF_BASE = float(os.getenv("AI_BACKOFF_BASE", os.getenv("GEMINI_BACKOFF_BASE", "2")))
 AI_BACKOFF_MAX = float(os.getenv("AI_BACKOFF_MAX", os.getenv("GEMINI_BACKOFF_MAX", "60")))
 
@@ -228,18 +256,8 @@ GEMINI_BACKOFF_BASE = AI_BACKOFF_BASE
 GEMINI_BACKOFF_MAX = AI_BACKOFF_MAX
 
 def default_whisper_model() -> str:
-    """Retorna WHISPER_MODEL do ambiente ou escolhe 'large' (CUDA) / 'turbo' (CPU)."""
-    env_val = os.getenv("WHISPER_MODEL", "").strip()
-    if env_val:
-        return env_val
-    try:
-        import ctranslate2
-
-        if ctranslate2.get_cuda_device_count() > 0:
-            return "large"
-    except Exception:
-        pass
-    return "turbo"
+    """Retorna WHISPER_MODEL do ambiente ou 'turbo' (o 'large' e opcional em Ajustes)."""
+    return os.getenv("WHISPER_MODEL", "").strip() or "turbo"
 
 
 WHISPER_MODEL = default_whisper_model()

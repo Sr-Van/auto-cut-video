@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,15 +14,9 @@ from core.options import ProcessingOptions
 
 
 class TestPhase3PerfAndRender(unittest.TestCase):
-    def test_default_whisper_model_picks_cuda_or_turbo(self):
+    def test_default_whisper_model_is_turbo_unless_env_overrides(self):
         with patch.dict(os.environ, {"WHISPER_MODEL": ""}, clear=False):
-            fake_ct2_gpu = SimpleNamespace(get_cuda_device_count=lambda: 1)
-            with patch.dict(sys.modules, {"ctranslate2": fake_ct2_gpu}):
-                self.assertEqual(config.default_whisper_model(), "large")
-
-            fake_ct2_cpu = SimpleNamespace(get_cuda_device_count=lambda: 0)
-            with patch.dict(sys.modules, {"ctranslate2": fake_ct2_cpu}):
-                self.assertEqual(config.default_whisper_model(), "turbo")
+            self.assertEqual(config.default_whisper_model(), "turbo")
 
         with patch.dict(os.environ, {"WHISPER_MODEL": "medium"}, clear=False):
             self.assertEqual(config.default_whisper_model(), "medium")
@@ -238,6 +231,19 @@ class TestPhase3PerfAndRender(unittest.TestCase):
                         options=ProcessingOptions(encoder="h264_nvenc"),
                     )
             self.assertEqual(len(cmds), 1)
+
+
+class SingleScaleTests(unittest.TestCase):
+    def test_foreground_is_scaled_once(self):
+        # reduzir a 1080 e depois ampliar pelo zoom jogava detalhe fora
+        for graph in (
+            render.build_vertical_filter(1080, 1920, 1.7, 8),
+            render._video_slot("0:v", "v", 1080, 960, 1.7, 8, 4, 0.0),
+        ):
+            fg = next(p for p in graph.split(";") if p.endswith("fg]"))
+            self.assertEqual(fg.count("scale="), 1, fg)
+            self.assertIn("*1.7", fg)
+
 
 
 if __name__ == "__main__":

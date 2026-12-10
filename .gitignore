@@ -19,3 +19,15 @@ _plano*.md
 
 # Dados locais/pessoais (relatorios de critica com caminhos absolutos)
 .impeccable/critique/
+
+# Checklist interno de lancamento (fica so local)
+docs/BEFORE_RELEASE.md
+
+# Planos e analises internas (ficam so local)
+docs/plano_carbon.md
+docs/analise_virais_futebol.md
+docs/legendas_analise/
+docs/ux_analise/
+
+# Documentacao de arquitetura (fica so local)
+docs/arquitetura/

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from core.options import ProcessingOptions
@@ -16,9 +16,157 @@ class CaptionPreset:
     description: str
     sample_text: str
     settings: dict[str, Any]
+    # Fora da grade, mas ainda reconhecido (projetos e preferencias salvas).
+    hidden: bool = False
 
 
-VIRAL_PRESETS: dict[str, CaptionPreset] = {
+def _preset(id, name, tag, description, sample_text, **settings) -> CaptionPreset:
+    base = {
+        "caption_bold": True,
+        "caption_uppercase": False,
+        "caption_text_color": "#FFFFFF",
+        "caption_highlight_color": "#FFFFFF",
+        "caption_highlight_opacity": 0.0,
+        "caption_box_padding": 14,
+        "caption_corner_radius": 22,
+        "caption_outline_color": "#000000",
+        "caption_shadow": 0,
+        "caption_max_lines": 2,
+        "caption_glow": False,
+        "caption_wrap_width": 860,
+    }
+    base.update({f"caption_{key}": value for key, value in settings.items()})
+    return CaptionPreset(id, name, tag, description, sample_text, base)
+
+
+DEFAULT_PRESET_ID = "classica"
+
+# Catalogo atual, na ordem da grade (os primeiros aparecem na tela inicial).
+# O estado da palavra ainda nao dita e de cada formato: ver `upcoming_mode`.
+_CATALOG = (
+    _preset(
+        "classica", "Clássica", "Geral",
+        "Letra pesada em caixa alta; a palavra falada salta em amarelo.",
+        "o erro que",
+        font="Montserrat Black", font_size=143, uppercase=True,
+        highlight_color="#FFD60A", outline_width=9, word_spacing=1.2,
+        max_words_per_line=3, margin_bottom=498, animation="word_pop",
+    ),
+    _preset(
+        "capsula", "Cápsula", "Podcast",
+        "Pílula escura com uma caixa amarela que desliza de palavra em palavra.",
+        "perdi tudo ali",
+        font="Poppins", font_size=131,
+        highlight_color="#FFC93C", highlight_opacity=1.0,
+        active_text_color="#0E1016", pill_color="#0E1016", pill_opacity=0.82,
+        box_padding=20, corner_radius=26, outline_width=0, word_spacing=2.4,
+        max_words_per_line=3, margin_bottom=440, animation="glide",
+    ),
+    _preset(
+        "soco", "Soco", "Futebol",
+        "Letra gigante que bate na tela, inclina e só aparece quando é dita.",
+        "QUE GOL",
+        font="Bebas Neue", bold=False, font_size=279, uppercase=True,
+        outline_width=12, shadow=10, shadow_color="#5B2EFF",
+        upcoming_opacity=0.0, emphasis=True, emphasis_color="#FFD60A",
+        merge_words=True, max_words_per_line=1, max_lines=1,
+        margin_bottom=554, animation="slam",
+    ),
+    _preset(
+        "linha_viva", "Linha Viva", "Conversa",
+        "A frase sobe em cinza e acende em amarelo; a palavra-chave é maior.",
+        "joga demais cara",
+        font="Montserrat", font_size=116,
+        highlight_color="#FFD60A", outline_width=8,
+        upcoming_color="#B4B4B4", emphasis=True, emphasis_color="#FFFFFF",
+        emphasis_scale=1.35, word_spacing=1.4,
+        max_words_per_line=3, margin_bottom=502,
+        animation="lift_pop",
+    ),
+    _preset(
+        "sobria", "Sóbria", "Entrevista",
+        "Frase inteira apagada que acende conforme a fala, sem mexer no texto.",
+        "ninguém consegue marcar",
+        font="Inter", font_size=80, outline_width=4,
+        # cinza translucido: o branco translucido some em fundo claro
+        upcoming_color="#9AA0AA", upcoming_opacity=0.65,
+        max_words_per_line=6, margin_bottom=455,
+        animation="light",
+    ),
+    _preset(
+        "cascata", "Cascata", "Podcast",
+        "Itálico em que cada palavra cai quando é dita; a palavra-chave em amarelo.",
+        "o povo quer saber",
+        font="Poppins", italic=True, font_size=131, outline_width=5,
+        karaoke_mode="cumulative", upcoming_opacity=0.0,
+        emphasis=True, emphasis_color="#FACC15",
+        max_words_per_line=5, margin_bottom=624, animation="fall",
+    ),
+    _preset(
+        "nevoa", "Névoa", "Relato",
+        "Uma ideia por vez, surgindo de um borrão, com halo escuro.",
+        "silêncio",
+        font="Montserrat", font_size=161, outline_width=4,
+        glow=True, glow_color="#000000", glow_strength=14,
+        upcoming_opacity=0.0, merge_words=True, max_words_per_line=1, max_lines=1,
+        margin_bottom=615, animation="mist",
+    ),
+    _preset(
+        "escada", "Escada", "Dica e lista",
+        "Palavras em degraus: conteúdo grande, apoio pequeno e a chave em azul.",
+        "perdi 50 mil",
+        font="Montserrat", font_size=71, outline_width=3, shadow=5,
+        emphasis=True, emphasis_color="#4D8DFF", emphasis_scale=2.2,
+        layout="stairs", stairs_overlap=-0.12,
+        upcoming_opacity=0.0, max_words_per_line=4, max_lines=1,
+        margin_bottom=629, animation="rise",
+    ),
+)
+
+
+def _variant(base_id: str, id: str, name: str, **settings) -> CaptionPreset:
+    base = next(p for p in _CATALOG if p.id == base_id)
+    return replace(
+        base, id=id, name=name, hidden=True,
+        settings={**base.settings, **{f"caption_{k}": v for k, v in settings.items()}},
+    )
+
+
+# Mantem a cor de quem troca um formato antigo pelo novo. Texto escuro nas
+# caixas claras: branco sobre verde/ciano nao passava de 2,4:1.
+_VARIANTS = (
+    _variant("capsula", "capsula_verde", "Cápsula verde", highlight_color="#22C55E"),
+    _variant("capsula", "capsula_ciano", "Cápsula ciano", highlight_color="#06B6D4"),
+    _variant(
+        "capsula", "capsula_roxa", "Cápsula roxa",
+        highlight_color="#7C3AED", active_text_color="#FFFFFF",
+    ),
+    _variant(
+        "capsula", "capsula_vermelha", "Cápsula vermelha",
+        highlight_color="#DC2626", active_text_color="#FFFFFF",
+    ),
+    _variant("linha_viva", "linha_viva_roxa", "Linha Viva roxa", highlight_color="#C084FC"),
+)
+
+# Formato antigo -> novo equivalente (oferecido com um clique, nunca sozinho).
+REPLACEMENTS: dict[str, str] = {
+    "hormozi_bold": "classica",
+    "stronda_impact": "classica",
+    "stronda_rise": "classica",
+    "podcast_cabrini": "capsula_verde",
+    "tiktok_purple": "capsula_roxa",
+    "cyber_neon": "capsula_ciano",
+    "stronda_red_box": "capsula_vermelha",
+    "impact_glow": "nevoa",
+    "capcut_glow_word": "nevoa",
+    "clean_minimal": "sobria",
+    "capcut_revelado": "cascata",
+    "capcut_keyword": "escada",
+    "capcut_keyword_neon": "linha_viva_roxa",
+}
+
+# Formatos de versoes anteriores: fora da grade, rendem como sempre renderam.
+_LEGACY: dict[str, CaptionPreset] = {
     "hormozi_bold": CaptionPreset(
         id="hormozi_bold",
         name="Hormozi Pop",
@@ -363,6 +511,23 @@ VIRAL_PRESETS: dict[str, CaptionPreset] = {
     ),
 }
 
+VIRAL_PRESETS: dict[str, CaptionPreset] = {
+    **{preset.id: preset for preset in _CATALOG},
+    **{preset.id: preset for preset in _VARIANTS},
+    **{key: replace(preset, hidden=True) for key, preset in _LEGACY.items()},
+}
+
+
+def visible_presets() -> dict[str, CaptionPreset]:
+    """Formatos oferecidos na grade, na ordem de exibicao."""
+    return {key: p for key, p in VIRAL_PRESETS.items() if not p.hidden}
+
+
+def replacement_for(preset_id: str | None) -> CaptionPreset | None:
+    """Formato novo equivalente a um antigo, se houver."""
+    return VIRAL_PRESETS.get(REPLACEMENTS.get(preset_id or "", ""))
+
+
 # Campos de estilo que nem todo preset define: voltam ao padrao ao trocar de
 # preset, para um preset novo (ex.: karaoke) nao "vazar" para o seguinte.
 STYLE_DEFAULTS: dict[str, Any] = {
@@ -377,6 +542,14 @@ STYLE_DEFAULTS: dict[str, Any] = {
     "caption_emphasis_scale": 1.0,
     "caption_glow_color": "#FFFFFF",
     "caption_glow_strength": 6,
+    "caption_word_spacing": 1.0,
+    "caption_wrap_width": 0,
+    "caption_merge_words": False,
+    "caption_active_text_color": "",
+    "caption_shadow_color": "",
+    "caption_pill_color": "#0E1016",
+    "caption_pill_opacity": 0.0,
+    "caption_stairs_overlap": 0.10,
 }
 
 

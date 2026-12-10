@@ -1,7 +1,10 @@
+import threading
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 from core import framing
+from core.exceptions import PipelineCancelledError
 
 
 @unittest.skipUnless(framing.available(), "OpenCV/numpy ausentes")
@@ -160,6 +163,15 @@ class FramingFallbackTest(unittest.TestCase):
             self.assertEqual(plan.shots, [])
         finally:
             framing.cv2 = original
+
+
+class ReadFramesCancelTest(unittest.TestCase):
+    def test_read_frames_honours_cancel_event(self):
+        ev = threading.Event()
+        ev.set()
+        with unittest.mock.patch.object(framing.shutil, "which", return_value="ffmpeg"):
+            with self.assertRaises(PipelineCancelledError):
+                framing.read_frames("x.mp4", 0.0, 5.0, 1920, 1080, cancel_event=ev)
 
 
 if __name__ == "__main__":

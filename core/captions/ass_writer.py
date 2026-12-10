@@ -4,12 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.captions.anims import PHASED
 from core.captions.fonts import font_effective_size, load_font
-from core.captions.layout import display_text, group_words, layout_blocks
+from core.captions.layout import (
+    cap_metrics,
+    display_text,
+    group_words,
+    highlight_box,
+    layout_blocks,
+)
 from core.captions.models import CaptionBlock, CaptionWord
 from core.options import ProcessingOptions
 
-# Pop aplicado ao bloco/palavra ativa: sobe para 108% e volta a 100%.
+# Pop aplicado ao bloco/palavra ativa: sobe para 108% e volta a 100%. A escala
+# do libass parte da ancora: quem usa isto precisa de \an5 (\org nao resolve,
+# so muda o eixo da rotacao).
 _POP = "\\t(0,80,\\fscx108\\fscy108)\\t(80,190,\\fscx100\\fscy100)"
 
 
@@ -67,7 +76,7 @@ def word_span(block: CaptionBlock, index: int) -> tuple[float, float]:
     if index + 1 < len(block.words):
         end = block.words[index + 1].start
     else:
-        end = min(block.end, word.end + 0.25)
+        end = block.end
     if end <= start:
         end = start + 0.08
     return start, end
@@ -77,6 +86,14 @@ def _word_width(word: CaptionWord, options: ProcessingOptions, font) -> float:
     if word.width > 0:
         return word.width
     return font.getlength(display_text(word.text, options)) * (word.scale or 1.0)
+
+
+def _center_pos(word: CaptionWord, width: float, size: float) -> str:
+    """Mesmo lugar do \\an7, ancorado no centro (para escalar sem deslocar)."""
+    return (
+        f"\\an5\\pos({_num(word.x + width / 2.0)},"
+        f"{_num(word.y + size * (word.scale or 1.0) / 2.0)})"
+    )
 
 
 def _bgr(hex_color: str) -> str:
@@ -108,20 +125,66 @@ def _emph_tags(word: CaptionWord, options: ProcessingOptions, size: int) -> str:
 
 # Entrada com borrao + zoom horizontal (aproxima o motion blur do CapCut).
 _BLUR_IN = "\\blur12\\fscx135\\alpha&H70&\\t(0,110,\\blur0\\fscx100\\alpha&H00&)"
+# Versao da Nevoa: mais curta e com menos zoom.
+_MIST_IN = "\\blur12\\fscx120\\fscy108\\alpha&H70&\\t(0,100,\\blur0\\fscx100\\fscy100\\alpha&H00&)"
 DROP_MS = 220
+FALL_MS = 140
+# Subida da escada: curta, para a palavra-chave chegar opaca a tempo de ser lida.
+STAIRS_RISE_MS = 120
 
 
-def _drop_tags(word: CaptionWord, effective: float) -> str:
+def _drop_tags(word: CaptionWord, effective: float, ms: int = DROP_MS) -> str:
     """Cai de cima ate a posicao ganhando opacidade."""
     dy = effective * 0.6 * (word.scale or 1.0)
     return (
-        f"\\an7\\move({_num(word.x)},{_num(word.y - dy)},{_num(word.x)},{_num(word.y)},0,{DROP_MS})"
-        f"\\alpha&HFF&\\t(0,{DROP_MS},\\alpha&H00&)"
+        f"\\an7\\move({_num(word.x)},{_num(word.y - dy)},{_num(word.x)},{_num(word.y)},0,{ms})"
+        f"\\alpha&HFF&\\t(0,{ms},\\alpha&H00&)"
     )
 
 
 # Palavra "acendendo" no karaoke cumulativo.
 _LIGHT_UP = "\\alpha&HA0&\\t(0,90,\\alpha&H00&)"
+
+
+def box_events(
+    block: CaptionBlock,
+    boxes: list[tuple[float, float, float, float]],
+    radius: float,
+    *,
+    pop: str = _POP,
+    layer: int = 0,
+    slide_cap: int = 130,
+) -> list[str]:
+    """Caixa da palavra ativa, deslizando ate a proxima palavra da linha."""
+    events = []
+    for index in range(len(block.words)):
+        start, end = word_span(block, index)
+        cx, cy, box_w, box_h = boxes[index]
+        shape = rounded_rect(box_w, box_h, radius)
+        pos = f"\\pos({_num(cx)},{_num(cy)})"
+        move = ""
+        stretch = ""
+        if index + 1 < len(block.words):
+            next_cx, next_cy, next_w, _ = boxes[index + 1]
+            if abs(next_cy - cy) < 1.0:
+                dur_ms = max(1, int(round((end - start) * 1000)))
+                slide_ms = min(slide_cap, max(40, int(dur_ms * 0.5)))
+                move = (
+                    f"\\move({_num(cx)},{_num(cy)},{_num(next_cx)},{_num(next_cy)},"
+                    f"{max(0, dur_ms - slide_ms)},{dur_ms})"
+                )
+                # chega na proxima palavra ja com a largura dela
+                stretch = (
+                    f"\\t({max(0, dur_ms - slide_ms)},{dur_ms},"
+                    f"\\fscx{_num(next_w / box_w * 100)})"
+                )
+                pos = ""
+        events.append(
+            f"Dialogue: {layer},{ass_time(start)},{ass_time(end)},Box,,0,0,0,,"
+            f"{{\\an5{pos}{move}{pop}{stretch}\\p1}}"
+            f"{shape}{{\\p0}}"
+        )
+    return events
 
 
 def render_ass(
@@ -135,8 +198,7 @@ def render_ass(
 ) -> str:
     size = options.caption_font_size
     effective = font_effective_size(font, size)
-    pad = options.caption_box_padding
-    box_h = effective * 1.1 + pad * 0.8
+    metrics = cap_metrics(font, size)
 
     text_c = ass_color(options.caption_text_color)
     box_opacity = max(0.0, min(1.0, float(options.caption_highlight_opacity)))
@@ -159,6 +221,10 @@ def render_ass(
         if outline_w > 0 and shadow < 3
         else ass_color("#000000", 0.55)
     )
+    if getattr(options, "caption_shadow_color", ""):
+        shadow_c = ass_color(options.caption_shadow_color)
+    if box_opacity > 0.01 and getattr(options, "caption_active_text_color", ""):
+        highlight_word_c = ass_color(options.caption_active_text_color)
 
     def style(name, primary, outline, back, bord, shad) -> str:
         return (
@@ -200,7 +266,11 @@ def render_ass(
         return _emph_size(word, size) + _glow_tags(options)
 
     stairs = getattr(options, "caption_layout", "line") == "stairs"
-    if anim in ("rise", "rise_swing"):
+    if anim in PHASED:
+        from core.captions.phases import phase_events
+
+        events = phase_events(blocks, options, font, effective, metrics)
+    elif anim in ("rise", "rise_swing"):
         for block in blocks:
             if not block.words:
                 continue
@@ -223,7 +293,7 @@ def render_ass(
                 emph = _emph_tags(word, options, size)
                 if stairs:
                     # sobe de mais longe ganhando opacidade ate assentar
-                    rise_ms = min(260, max(60, int(round((w_active_end - w_start) * 1000))))
+                    rise_ms = min(STAIRS_RISE_MS, max(60, int(round((w_active_end - w_start) * 1000))))
                     dy = effective * 0.55
                     fade = f"\\alpha&HFF&\\t(0,{rise_ms},\\alpha&H00&)"
                 else:
@@ -232,10 +302,12 @@ def render_ass(
                     fade = "\\fad(60,0)"
 
                 if has_box:
-                    left = word.x - pad
-                    top = word.y + effective * 0.42 - box_h / 2.0
+                    cx, cy, box_w, box_h = highlight_box(
+                        word, width, options, effective, metrics
+                    )
+                    left, top = cx - box_w / 2.0, cy - box_h / 2.0
                     shape = rounded_rect(
-                        width + pad * 2, box_h, options.caption_corner_radius
+                        box_w, box_h, options.caption_corner_radius
                     )
                     events.append(
                         f"Dialogue: 0,{ass_time(w_start)},{ass_time(w_active_end)},Box,,0,0,0,,"
@@ -281,46 +353,25 @@ def render_ass(
         cumulative = (
             getattr(options, "caption_karaoke_mode", "active") == "cumulative"
         )
-        entrance = _BLUR_IN if anim == "blur_in" else ""
-        drop = anim == "drop"
+        entrance = {"blur_in": _BLUR_IN, "mist": _MIST_IN}.get(anim, "")
+        drop = anim in ("drop", "fall")
+        drop_ms = FALL_MS if anim == "fall" else DROP_MS
         upcoming_visible = (
             float(getattr(options, "caption_upcoming_opacity", 1.0)) > 0.01
         )
         for block in blocks:
-            boxes = []
-            for word in block.words:
-                width = _word_width(word, options, font)
-                left = word.x - pad
-                top = word.y + effective * 0.42 - box_h / 2.0
-                cx = word.x + width / 2.0
-                cy = top + box_h / 2.0
-                boxes.append((left, top, cx, cy, width))
+            boxes = [
+                highlight_box(
+                    word, _word_width(word, options, font), options, effective, metrics
+                )
+                for word in block.words
+            ]
 
             if has_box:
                 # Camada 0: bloco arredondado colorido, com pop e deslize continuo.
-                for index, word in enumerate(block.words):
-                    start, end = word_span(block, index)
-                    left, top, cx, cy, width = boxes[index]
-                    shape = rounded_rect(
-                        width + pad * 2, box_h, options.caption_corner_radius
-                    )
-                    pos = f"\\pos({_num(left)},{_num(top)})"
-                    move = ""
-                    if index + 1 < len(block.words):
-                        nleft, ntop, _, _, _ = boxes[index + 1]
-                        if abs(ntop - top) < 1.0:
-                            dur_ms = max(1, int(round((end - start) * 1000)))
-                            slide_ms = min(130, max(40, int(dur_ms * 0.5)))
-                            move = (
-                                f"\\move({_num(left)},{_num(top)},{_num(nleft)},{_num(ntop)},"
-                                f"{max(0, dur_ms - slide_ms)},{dur_ms})"
-                            )
-                            pos = ""
-                    events.append(
-                        f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Box,,0,0,0,,"
-                        f"{{\\an7{pos}{move}\\org({_num(cx)},{_num(cy)}){_POP}\\p1}}"
-                        f"{shape}{{\\p0}}"
-                    )
+                events.extend(
+                    box_events(block, boxes, options.caption_corner_radius)
+                )
 
             if glow_on:
                 fade = "\\fad(110,0)" if entrance else ""
@@ -331,7 +382,7 @@ def render_ass(
                         else block.start
                     )
                     g_pos = (
-                        _drop_tags(word, effective)
+                        _drop_tags(word, effective, drop_ms)
                         if drop
                         else f"\\an7\\pos({_num(word.x)},{_num(word.y)})"
                     )
@@ -345,11 +396,9 @@ def render_ass(
             for index, word in enumerate(block.words):
                 text = _clean(display_text(word.text, options))
                 emph = _emph_tags(word, options, size)
-                org = ""
-                if entrance:
-                    _, _, cx, cy, _ = boxes[index]
-                    org = f"\\org({_num(cx)},{_num(cy)})"
                 pos = f"\\an7\\pos({_num(word.x)},{_num(word.y)})"
+                if entrance:
+                    pos = _center_pos(word, _word_width(word, options, font), size)
                 if cumulative:
                     # Karaoke: antes de ser falada fica apagada (ou escondida,
                     # com opacidade 0); ao ser falada acende/cai e fica.
@@ -357,10 +406,10 @@ def render_ass(
                     if lit_start > block.start and upcoming_visible:
                         events.append(
                             f"Dialogue: 1,{ass_time(block.start)},{ass_time(lit_start)},Upcoming,,"
-                            f"0,0,0,,{{{pos}{org}{entrance}{_emph_size(word, size)}}}{text}"
+                            f"0,0,0,,{{{pos}{entrance}{_emph_size(word, size)}}}{text}"
                         )
                     if drop:
-                        pos = _drop_tags(word, effective)
+                        pos = _drop_tags(word, effective, drop_ms)
                         lit_anim = ""
                     elif lit_start > block.start:
                         lit_anim = _LIGHT_UP
@@ -368,19 +417,19 @@ def render_ass(
                         lit_anim = entrance
                     events.append(
                         f"Dialogue: 1,{ass_time(lit_start)},{ass_time(block.end)},Phrase,,"
-                        f"0,0,0,,{{{pos}{org}{lit_anim}{emph}}}{text}"
+                        f"0,0,0,,{{{pos}{lit_anim}{emph}}}{text}"
                     )
                 elif drop:
                     # sem karaoke: cada palavra cai quando e falada e fica
                     d_start = max(block.start, min(word.start, block.end - 0.05))
                     events.append(
                         f"Dialogue: 1,{ass_time(d_start)},{ass_time(block.end)},Phrase,,"
-                        f"0,0,0,,{{{_drop_tags(word, effective)}{emph}}}{text}"
+                        f"0,0,0,,{{{_drop_tags(word, effective, drop_ms)}{emph}}}{text}"
                     )
                 else:
                     events.append(
                         f"Dialogue: 1,{ass_time(block.start)},{ass_time(block.end)},Phrase,,"
-                        f"0,0,0,,{{{pos}{org}{entrance}{emph}}}{text}"
+                        f"0,0,0,,{{{pos}{entrance}{emph}}}{text}"
                     )
 
             # Camada 2 (quando sem caixa de fundo): palavra ativa muda de cor para highlight_color!
@@ -413,7 +462,7 @@ def build_ass(
         options.caption_font_size,
         bool(getattr(options, "caption_italic", False)),
     )
-    blocks = group_words(words, options)
+    blocks = group_words(words, options, font, canvas_w)
     layout_blocks(blocks, options, canvas_w, canvas_h, font)
     return render_ass(blocks, options, canvas_w, canvas_h, family, bold, font)
 
