@@ -15,6 +15,7 @@ from core.providers import (
     OllamaProvider,
     OpenAIProvider,
     OpenRouterProvider,
+    check_api_key,
     extract_json,
     get_provider,
     resolve_targets,
@@ -305,6 +306,54 @@ class TestReasoningEffortPayload(unittest.TestCase):
         self.assertEqual(info["reasoning_applied"], "medium")
 
 
+
+
+class TestCheckApiKey(unittest.TestCase):
+    def _client(self, handler):
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    def test_valid_key_lists_models(self):
+        seen = {}
+
+        def handler(req):
+            seen["url"] = str(req.url)
+            seen["auth"] = req.headers.get("Authorization")
+            return httpx.Response(200, json={"data": [{"id": "llama-3.3-70b"}, {"id": "qwen"}]})
+
+        name, models = check_api_key("gsk_groqkey98765", client=self._client(handler))
+        self.assertEqual(name, "Groq")
+        self.assertEqual(models, ("llama-3.3-70b", "qwen"))
+        self.assertTrue(seen["url"].endswith("/models"))
+        self.assertEqual(seen["auth"], "Bearer gsk_groqkey98765")
+
+    def test_rejected_key_raises_with_status(self):
+        client = self._client(lambda req: httpx.Response(401, json={"error": "invalid"}))
+        with self.assertRaisesRegex(ValueError, "recusou a chave.*401"):
+            check_api_key("gsk_badkey", client=client)
+
+    def test_network_error_raises(self):
+        def handler(req):
+            raise httpx.ConnectError("offline", request=req)
+
+        with self.assertRaisesRegex(ValueError, "sem resposta"):
+            check_api_key("gsk_groqkey98765", client=self._client(handler))
+
+    def test_openrouter_checks_authenticated_endpoint(self):
+        urls = []
+
+        def handler(req):
+            urls.append(str(req.url))
+            return httpx.Response(200, json={"data": {"label": "x"}})
+
+        name, models = check_api_key("sk-or-v1-abc12345", client=self._client(handler))
+        self.assertTrue(urls[0].endswith("/key"))
+        self.assertTrue(models)
+
+    def test_empty_key_raises(self):
+        with self.assertRaises(ValueError):
+            check_api_key("   ")
+
+
 class TestDeepSeek(unittest.TestCase):
     KEY = "sk-" + "0123456789abcdef" * 2
 
@@ -356,4 +405,3 @@ class TestDeepSeek(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

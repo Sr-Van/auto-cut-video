@@ -11,6 +11,7 @@ from core.providers.base import (
     status_code_from_exc,
 )
 from core.providers.factory import (
+    check_api_key,
     detect_provider_and_key,
     get_provider,
     list_available_models,
@@ -41,6 +42,7 @@ __all__ = [
     "OllamaProvider",
     "OpenAIProvider",
     "OpenRouterProvider",
+    "check_api_key",
     "detect_provider_and_key",
     "extract_json",
     "get_http_client",

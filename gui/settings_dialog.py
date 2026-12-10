@@ -6,7 +6,7 @@ como diálogo autônomo (`SettingsDialog(options)`).
 
 import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -156,6 +156,30 @@ def _field_box(title: str, control: QWidget, hint: str = "") -> QWidget:
     layout.addLayout(head)
     layout.addWidget(control)
     return holder
+
+
+class _KeyTestSignals(QObject):
+    done = Signal(object)
+
+
+class _KeyTestJob(QRunnable):
+    """Testa uma API key fora da thread da interface; emite (ok, provedor, modelos|erro)."""
+
+    def __init__(self, raw_key: str):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.raw_key = raw_key
+        self.signals = _KeyTestSignals()
+
+    def run(self):  # noqa: D401 - roda no pool
+        from core.providers import check_api_key
+
+        try:
+            name, models = check_api_key(self.raw_key)
+            result = (True, name, models)
+        except Exception as exc:  # noqa: BLE001
+            result = (False, "", str(exc))
+        self.signals.done.emit(result)
 
 
 class SettingsDialog(QDialog):
@@ -1120,7 +1144,6 @@ class SettingsDialog(QDialog):
 
     def _on_test_api_key(self) -> None:
         from core import config as core_config
-        from core.providers import build_provider
 
         raw = self.api_key_input.text().strip()
         if not raw:
@@ -1135,24 +1158,25 @@ class SettingsDialog(QDialog):
 
         self.test_api_key_btn.setEnabled(False)
         self.api_key_status.setText("Testando conexão com o provedor...")
-        try:
-            provider = build_provider(raw)
-            try:
-                models = provider.fetch_models()
-            finally:
-                provider.close()
-            if models:
-                self.api_key_status.setText(
-                    f"Conexão OK ({provider.provider_name}): {len(models)} modelo(s) disponível(is)."
-                )
-            else:
-                self.api_key_status.setText(
-                    f"Chave {provider.provider_name} não retornou modelos ativos. Verifique permissão/cota."
-                )
-        except Exception as exc:  # noqa: BLE001
-            self.api_key_status.setText(f"Falha ao testar chave: {exc}")
-        finally:
-            self.test_api_key_btn.setEnabled(True)
+        # a consulta vai a rede (ate 10 s): roda fora da thread da interface
+        self._key_test_job = _KeyTestJob(raw)
+        self._key_test_job.signals.done.connect(self._on_api_key_tested)
+        QThreadPool.globalInstance().start(self._key_test_job)
+
+    def _on_api_key_tested(self, result) -> None:
+        self._key_test_job = None
+        self.test_api_key_btn.setEnabled(True)
+        ok, name, payload = result
+        if not ok:
+            self.api_key_status.setText(f"Falha ao testar chave: {payload}")
+        elif payload:
+            self.api_key_status.setText(
+                f"Conexão OK ({name}): {len(payload)} modelo(s) disponível(is)."
+            )
+        else:
+            self.api_key_status.setText(
+                f"Chave {name} aceita, mas sem modelos ativos. Verifique permissão/cota."
+            )
 
     def _on_min_duration_changed(self, value: int):
         if (
