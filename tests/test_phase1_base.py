@@ -1,12 +1,19 @@
 import re
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from core.exceptions import NO_WINDOW_FLAGS, run_cmd, run_interruptible_cmd
+from core.exceptions import (
+    NO_WINDOW_FLAGS,
+    PipelineCancelledError,
+    run_cmd,
+    run_interruptible_cmd,
+)
 
 
 class TestPhase1Base(unittest.TestCase):
@@ -55,6 +62,30 @@ class TestPhase1Base(unittest.TestCase):
         self.assertEqual(kwargs["encoding"], "utf-8")
         self.assertEqual(kwargs["errors"], "replace")
         self.assertEqual(kwargs["creationflags"], NO_WINDOW_FLAGS)
+
+
+    def test_run_interruptible_cmd_returns_bytes_when_text_false(self):
+        cmd = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([0, 255, 7]))"]
+        for ev in (None, Event()):
+            res = run_interruptible_cmd(cmd, cancel_event=ev, text=False)
+            self.assertEqual(res.stdout, bytes([0, 255, 7]))
+
+    def test_run_interruptible_cmd_timeout_kills_process(self):
+        cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        for ev in (None, Event()):
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_interruptible_cmd(cmd, cancel_event=ev, timeout=0.5)
+            self.assertLess(time.monotonic() - started, 10)
+
+    def test_run_interruptible_cmd_cancel_stops_running_process(self):
+        cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        ev = Event()
+        threading.Timer(0.5, ev.set).start()
+        started = time.monotonic()
+        with self.assertRaises(PipelineCancelledError):
+            run_interruptible_cmd(cmd, cancel_event=ev, text=False, timeout=60)
+        self.assertLess(time.monotonic() - started, 10)
 
 
 if __name__ == "__main__":

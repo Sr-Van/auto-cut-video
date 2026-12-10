@@ -32,6 +32,8 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from core.exceptions import run_interruptible_cmd
+
 ALGO_VERSION = 7
 SAMPLE_FPS = 4.0
 ANALYSIS_WIDTH = 320
@@ -191,8 +193,12 @@ def probe_size(video_path: str) -> tuple[int, int]:
     return w, h
 
 
-def read_frames(video_path: str, start: float, end: float, src_w: int, src_h: int):
-    """Frames em cinza a SAMPLE_FPS e ANALYSIS_WIDTH de largura."""
+def read_frames(video_path: str, start: float, end: float, src_w: int, src_h: int,
+                cancel_event: threading.Event | None = None):
+    """Frames em cinza a SAMPLE_FPS e ANALYSIS_WIDTH de largura.
+
+    Com `cancel_event` acionado o ffmpeg e encerrado e sobe PipelineCancelledError.
+    """
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg or not src_w or not src_h:
         return [], 0, 0
@@ -208,8 +214,8 @@ def read_frames(video_path: str, start: float, end: float, src_w: int, src_h: in
         "-f", "rawvideo", "-pix_fmt", "gray", "-",
     ]
     try:
-        raw = subprocess.run(
-            cmd, capture_output=True, timeout=300, creationflags=_NO_WINDOW
+        raw = run_interruptible_cmd(
+            cmd, cancel_event=cancel_event, timeout=300, text=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return [], aw, ah
@@ -773,7 +779,8 @@ def _original_coords(tracks, lives, src_w, src_h):
 # ---------------------------------------------------------------- API
 def analyze_clip(video_path: str, start: float, end: float, words=None,
                  want_cam: bool = False, cache_path: Path | None = None,
-                 cache_key: dict | None = None, dynamic: bool = False) -> FramingPlan:
+                 cache_key: dict | None = None, dynamic: bool = False,
+                 cancel_event: threading.Event | None = None) -> FramingPlan:
     """Plano de enquadramento da janela [start, end] (tempos do plano sao relativos)."""
     key = dict(
         cache_key or {},
@@ -793,7 +800,9 @@ def analyze_clip(video_path: str, start: float, end: float, words=None,
     src_w, src_h, src_fps = probe_video_info(video_path)
     if not available():
         return FramingPlan(src_width=src_w, src_height=src_h, src_fps=src_fps)
-    frames, _aw, _ah = read_frames(video_path, start, end, src_w, src_h)
+    frames, _aw, _ah = read_frames(
+        video_path, start, end, src_w, src_h, cancel_event=cancel_event
+    )
     # YuNet e barato: detecta em todo frame. Haar (reserva) a cada 2 amostras.
     every = 1 if has_yunet() else 2
     faces = []

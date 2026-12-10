@@ -322,6 +322,7 @@ def _process_vertical(
                 "layout": layout.id,
                 "has_words": bool(speech_words),
             },
+            cancel_event=cancel_event,
         )
     check_cancelled(cancel_event)
     extra = {"plan": plan, "band_text": band_text}

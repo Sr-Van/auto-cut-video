@@ -340,5 +340,19 @@ class TestAIOrderAndParallel(unittest.TestCase):
             self.analyze(fake, [target("groq", "a")], cancel_event=cancel)
 
 
+class TestSequentialTranscribe(unittest.TestCase):
+    def test_sequential_does_not_condition_on_previous_text(self):
+        model = mock.MagicMock()
+        model.transcribe.return_value = (iter([]), NS(duration=10.0))
+        with (
+            mock.patch.object(transcriber, "get_model", return_value=model),
+            mock.patch.object(transcriber, "uses_batch", return_value=False),
+        ):
+            transcriber.transcribe("a.wav", word_timestamps=True, model_name="turbo")
+        kwargs = model.transcribe.call_args.kwargs
+        self.assertIs(kwargs["condition_on_previous_text"], False)
+        self.assertTrue(kwargs["vad_filter"])
+
+
 if __name__ == "__main__":
     unittest.main()

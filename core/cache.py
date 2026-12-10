@@ -27,6 +27,11 @@ def video_hash(video_path: str, head_bytes: int = HEAD_BYTES) -> str:
     return digest.hexdigest()
 
 
+# Versao da transcricao por clipe (sequencial sem condition_on_previous_text);
+# trocar o valor invalida so os caches de clipe.
+CLIP_ENGINE = "seq-nocond"
+
+
 def make_key(
     video_path,
     whisper_model,
@@ -63,6 +68,7 @@ def make_clip_key(
     compute_type,
     *,
     source_hash: str | None = None,
+    engine: str = CLIP_ENGINE,
 ) -> dict:
     """Chave para a transcricao de um trecho (sempre com palavras)."""
     key = make_key(
@@ -72,6 +78,7 @@ def make_clip_key(
         compute_type,
         word_timestamps=True,
         source_hash=source_hash,
+        engine=engine,
     )
     key["window"] = [round(float(start_s), 3), round(float(end_s), 3)]
     return key

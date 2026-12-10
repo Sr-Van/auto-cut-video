@@ -338,6 +338,9 @@ def _transcribe_sequential(
         audio_path,
         language=language,
         word_timestamps=word_timestamps,
+        # sem herdar o texto da janela anterior: corta lacos de repeticao
+        # (mesma protecao do _redo_sequential), sem custo de tempo
+        condition_on_previous_text=False,
         vad_filter=True,
         vad_parameters=dict(VAD_PARAMETERS),
     )
