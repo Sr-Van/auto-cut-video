@@ -1,4 +1,4 @@
-"""Provedores OpenAI e gateways compativeis (OpenRouter, Cerebras, Mistral)."""
+"""Provedores OpenAI e gateways compativeis (OpenRouter, Cerebras, Mistral, DeepSeek)."""
 
 from __future__ import annotations
 
@@ -143,3 +143,11 @@ class MistralProvider(OpenAIProvider):
     default_base_url = PROVIDERS_CATALOG["mistral"]["base_url"]
     default_models = tuple(PROVIDERS_CATALOG["mistral"]["models"])
 
+
+class DeepSeekProvider(OpenAIProvider):
+    provider_id = "deepseek"
+    provider_name = PROVIDERS_CATALOG["deepseek"]["name"]
+    default_base_url = PROVIDERS_CATALOG["deepseek"]["base_url"]
+    default_models = tuple(PROVIDERS_CATALOG["deepseek"]["models"])
+    # a API aceita so "text" e "json_object" em response_format
+    supports_json_schema = False

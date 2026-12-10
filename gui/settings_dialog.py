@@ -983,7 +983,7 @@ class SettingsDialog(QDialog):
         self.api_key_input = QLineEdit()
         self.api_key_input.setEchoMode(QLineEdit.Password)
         self.api_key_input.setPlaceholderText(
-            "Cole uma chave (AIza..., gsk_..., sk-or-..., csk-...) ou provedor:chave"
+            "Cole uma chave (AIza..., gsk_..., sk-or-..., csk-..., sk-... do DeepSeek) ou provedor:chave"
         )
         key_row.addWidget(self.api_key_input, 1)
 

@@ -9,6 +9,7 @@ from core.exceptions import PipelineCancelledError
 from core.options import ProcessingOptions
 from core.providers import (
     APIHTTPError,
+    DeepSeekProvider,
     GeminiProvider,
     GroqProvider,
     OllamaProvider,
@@ -302,6 +303,55 @@ class TestReasoningEffortPayload(unittest.TestCase):
         )
         self.assertEqual([b["reasoning_effort"] for b in seen], ["medium", "medium"])
         self.assertEqual(info["reasoning_applied"], "medium")
+
+
+class TestDeepSeek(unittest.TestCase):
+    KEY = "sk-" + "0123456789abcdef" * 2
+
+    def test_key_detection(self):
+        from core.config import detect_provider
+
+        self.assertEqual(detect_provider(self.KEY), ("deepseek", self.KEY))
+        self.assertEqual(detect_provider("deepseek:abc"), ("deepseek", "abc"))
+        # chaves de outros provedores com sk- continuam onde estavam
+        self.assertEqual(detect_provider("sk-or-v1-abc")[0], "openrouter")
+
+    def test_factory_and_target(self):
+        self.assertIsInstance(get_provider("deepseek"), DeepSeekProvider)
+        client = httpx.Client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"data": []}))
+        )
+        (target,) = resolve_targets(
+            [self.KEY], models_override=[], base_url_override="", client=client
+        )
+        self.assertEqual(target.provider, "deepseek")
+        self.assertEqual(target.base_url, "https://api.deepseek.com")
+        self.assertIn("deepseek-flash", target.models)
+
+    def test_analysis_starts_with_json_object(self):
+        payloads = []
+
+        def handler(req):
+            payloads.append(json.loads(req.content))
+            content = json.dumps({"clips": []})
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        result = DeepSeekProvider().analyze_transcript(
+            self.KEY,
+            "deepseek-flash",
+            "system",
+            "transcript",
+            base_url="https://api.deepseek.com",
+            schema={"type": "object"},
+            fallback_instruction="Responda em JSON.",
+            client=client,
+        )
+        self.assertEqual(result, {"clips": []})
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["response_format"], {"type": "json_object"})
+        # json_object exige a palavra "json" no prompt
+        self.assertIn("json", payloads[0]["messages"][0]["content"].lower())
 
 
 if __name__ == "__main__":

@@ -152,6 +152,8 @@ class BaseAIProvider(ABC):
     provider_name: str = "Base Provider"
     default_base_url: str = ""
     default_models: tuple[str, ...] = ()
+    # False: o provedor so aceita response_format json_object (a analise nem tenta json_schema)
+    supports_json_schema: bool = True
 
     def build_headers(self, api_key: str) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -366,24 +368,25 @@ class BaseAIProvider(ABC):
                 info=info,
             )
 
-        try:
-            return self.post_completion(
-                api_key,
-                model,
-                system_prompt,
-                transcript_block,
-                base_url=base_url,
-                mode="json_schema",
-                schema=schema,
-                fallback_instruction=fallback_instruction,
-                temperature=temperature,
-                client=http_client,
-                reasoning_effort=reasoning_effort,
-                info=info,
-            )
-        except Exception as exc:
-            if not is_schema_unsupported(exc):
-                raise
+        if self.supports_json_schema:
+            try:
+                return self.post_completion(
+                    api_key,
+                    model,
+                    system_prompt,
+                    transcript_block,
+                    base_url=base_url,
+                    mode="json_schema",
+                    schema=schema,
+                    fallback_instruction=fallback_instruction,
+                    temperature=temperature,
+                    client=http_client,
+                    reasoning_effort=reasoning_effort,
+                    info=info,
+                )
+            except Exception as exc:
+                if not is_schema_unsupported(exc):
+                    raise
 
         try:
             return self.post_completion(

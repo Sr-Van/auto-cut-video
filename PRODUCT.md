@@ -30,7 +30,7 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
 - **Confirmed capabilities:**
   - Input via YouTube URL (`yt-dlp`) or local video file.
   - Audio extraction and cached transcription (`faster-whisper` with `.cache/` / `transcript.json` reuse).
-  - Multi-provider AI analysis (`OpenRouter`, `Groq`, `Cerebras`, `Mistral`, `Google AI Studio`, `OpenAI`, `Ollama`) with automatic key/model rotation and structured JSON clip output.
+  - Multi-provider AI analysis (`OpenRouter`, `Groq`, `Cerebras`, `Mistral`, `DeepSeek`, `Google AI Studio`, `OpenAI`, `Ollama`) with automatic key/model rotation and structured JSON clip output.
   - 9:16 vertical rendering with blurred background, hardware encoder probing (`h264_nvenc`, `h264_qsv`, `h264_amf`, fallback `libx264`), and cooperative cancellation (`cancel_event`).
   - Dynamic `.ass` word-level captions with viral presets (`core/captions/presets.py`) and live 9:16 preview.
   - JSON/CSV clip reports (`relatorio.json`, `relatorio.csv`), local project accordion history, published toggles, and quick shortcuts to YouTube/TikTok upload pages.

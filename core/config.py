@@ -63,6 +63,14 @@ PROVIDERS_CATALOG: dict[str, dict] = {
             "mistral-large-latest",
         ],
     },
+    "deepseek": {
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "models": [
+            "deepseek-flash",
+            "deepseek-v4-pro",
+        ],
+    },
     "google": {
         "name": "Google AI Studio",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -80,6 +88,7 @@ _PROVIDER_ENV_MAP = [
     ("groq", ("GROQ_API_KEY", "GROQ_API_KEYS")),
     ("cerebras", ("CEREBRAS_API_KEY", "CEREBRAS_API_KEYS")),
     ("mistral", ("MISTRAL_API_KEY", "MISTRAL_API_KEYS")),
+    ("deepseek", ("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEYS")),
     ("google", ("GOOGLE_API_KEY", "GOOGLE_API_KEYS", "GEMINI_API_KEY", "GEMINI_API_KEYS")),
 ]
 
@@ -117,6 +126,8 @@ def detect_provider(raw_key: str) -> tuple[str, str]:
             return "cerebras", text
         case _ if text.startswith(("AIza", "AQ.")):
             return "google", text
+        case _ if re.fullmatch(r"sk-[0-9a-f]{32}", text):
+            return "deepseek", text
         case _ if AI_PROVIDER in PROVIDERS_CATALOG:
             return AI_PROVIDER, text
         case _ if re.fullmatch(r"[A-Za-z0-9]{32}", text):

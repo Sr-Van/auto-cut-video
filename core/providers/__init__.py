@@ -21,6 +21,7 @@ from core.providers.groq_provider import GroqProvider
 from core.providers.ollama_provider import OllamaProvider
 from core.providers.openai_provider import (
     CerebrasProvider,
+    DeepSeekProvider,
     MistralProvider,
     OpenAIProvider,
     OpenRouterProvider,
@@ -32,6 +33,7 @@ __all__ = [
     "APIHTTPError",
     "BaseAIProvider",
     "CerebrasProvider",
+    "DeepSeekProvider",
     "GeminiProvider",
     "GroqProvider",
     "KeyTarget",

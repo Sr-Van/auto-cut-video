@@ -13,6 +13,7 @@ from core.providers.groq_provider import GroqProvider
 from core.providers.ollama_provider import OllamaProvider
 from core.providers.openai_provider import (
     CerebrasProvider,
+    DeepSeekProvider,
     MistralProvider,
     OpenAIProvider,
     OpenRouterProvider,
@@ -28,6 +29,7 @@ _PROVIDER_INSTANCES: dict[str, BaseAIProvider] = {
     "groq": GroqProvider(),
     "cerebras": CerebrasProvider(),
     "mistral": MistralProvider(),
+    "deepseek": DeepSeekProvider(),
     "openai": OpenAIProvider(),
     "ollama": OllamaProvider(),
 }
