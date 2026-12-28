@@ -263,13 +263,28 @@ QTabBar::tab:focus, #PresetCard:focus {{
     border: 1px solid {ACCENT_TEXT};
     outline: none;
 }}
-QComboBox QAbstractItemView {{
+QComboBox QAbstractItemView,
+QListView#AIModelCompleterPopup {{
     background: {PANEL_2};
     border: 1px solid {LINE_STRONG};
     selection-background-color: {ACCENT};
     selection-color: {ON_ACCENT};
     outline: none;
     padding: 4px;
+}}
+QListView#AIModelCompleterPopup {{
+    font-size: 12px;
+}}
+QListView#AIModelCompleterPopup::item {{
+    padding: 5px 8px;
+    min-height: 16px;
+}}
+QListView#AIModelCompleterPopup::item:selected {{
+    background: {ACCENT};
+    color: {ON_ACCENT};
+}}
+QListView#AIModelCompleterPopup::item:hover:!selected {{
+    background: {PANEL_3};
 }}
 
 /* ---------- Botões ---------- */
