@@ -44,7 +44,7 @@ from core.captions.fonts import register_bundled_fonts
 from core.options import ProcessingOptions
 from gui import theme
 from gui.ai_model_picker import AIModelPicker
-from core.layouts import LAYOUTS, get_layout
+from core.layouts import get_layout, visible_layouts
 from gui.widgets import (
     CollapsibleBox,
     FontComboBox,
@@ -689,9 +689,12 @@ class SettingsDialog(QDialog):
                 wrap=True,
             )
         )
-        self.layout_grid = LayoutGrid(LAYOUTS, columns=2)
+        self.layout_grid = LayoutGrid(visible_layouts(), columns=2)
         self.layout_grid.layout_selected.connect(self._on_layout_selected)
         col.addWidget(self.layout_grid)
+        self.old_layout_note = label("", "FieldHint", wrap=True)
+        self.old_layout_note.setVisible(False)
+        col.addWidget(self.old_layout_note)
 
         col.addWidget(label("Itens auxiliares", "SectionTitle"))
 
@@ -836,6 +839,17 @@ class SettingsDialog(QDialog):
     def _sync_layout_fields(self, *_args):
         layout = get_layout(self._layout_id)
         self.layout_grid.select_layout(layout.id)
+        self.old_layout_note.setVisible(layout.hidden)
+        if layout.hidden:
+            self.old_layout_note.setText(
+                f"Você usa o {layout.name}, que saiu da lista. Ele continua valendo "
+                "até você escolher outro formato."
+            )
+        # so o filtro classico usa o zoom geral
+        self.zoom.setEnabled(layout.legacy)
+        self.zoom.setToolTip(
+            "" if layout.legacy else f"O formato '{layout.name}' define o próprio zoom."
+        )
         self.text_box.setVisible(layout.has_text)
         self.image_field.setVisible(layout.has_image)
         self.layout_custom_text.setEnabled(

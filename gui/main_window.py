@@ -34,7 +34,13 @@ from core.captions.presets import (
     replacement_for,
     visible_presets,
 )
-from core.layouts import LAYOUTS, get_layout, missing_requirements
+from core.layouts import (
+    LAYOUTS,
+    get_layout,
+    layout_replacement_for,
+    missing_requirements,
+    visible_layouts,
+)
 from core import metrics as run_metrics
 from core.options import ProcessingOptions
 from gui import theme
@@ -565,7 +571,7 @@ class MainWindow(QMainWindow):
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
         self.format_cards: dict[str, FormatOption] = {}
-        for idx, (lid, lay) in enumerate(LAYOUTS.items()):
+        for idx, (lid, lay) in enumerate(visible_layouts().items()):
             card = FormatOption(lay)
             card.clicked.connect(self._on_format_clicked)
             self.format_cards[lid] = card
@@ -573,6 +579,22 @@ class MainWindow(QMainWindow):
         for c in range(3):
             grid.setColumnStretch(c, 1)
         col.addLayout(grid)
+
+        # formato descontinuado em uso: oferece outro, nunca troca sozinho
+        self.replace_format_row = QWidget()
+        replace_row = QHBoxLayout(self.replace_format_row)
+        replace_row.setContentsMargins(0, 0, 0, 0)
+        replace_row.setSpacing(8)
+        self.replace_format_note = label("", "Faint")
+        replace_row.addWidget(self.replace_format_note)
+        self.replace_format_button = QPushButton("")
+        self.replace_format_button.setObjectName("Ghost")
+        self.replace_format_button.setCursor(Qt.PointingHandCursor)
+        self.replace_format_button.clicked.connect(self._replace_old_format)
+        replace_row.addWidget(self.replace_format_button)
+        replace_row.addStretch(1)
+        self.replace_format_row.setVisible(False)
+        col.addWidget(self.replace_format_row)
 
         warn_row = QHBoxLayout()
         warn_row.setSpacing(8)
@@ -1307,6 +1329,11 @@ class MainWindow(QMainWindow):
         self._save_options()
         self._refresh_summary()
 
+    def _replace_old_format(self):
+        newer = layout_replacement_for(self.options.layout_id)
+        if newer is not None:
+            self._on_format_clicked(newer.id)
+
     def _on_format_clicked(self, layout_id: str):
         if self._syncing_quick or layout_id not in LAYOUTS:
             return
@@ -1425,6 +1452,17 @@ class MainWindow(QMainWindow):
         if newer is not None:
             self.replace_preset_note.setText(f"{preset_name} tem uma versão nova.")
             self.replace_preset_button.setText(f"Trocar por {newer.name}")
+
+        new_format = layout_replacement_for(o.layout_id)
+        self.replace_format_row.setVisible(new_format is not None)
+        if new_format is not None:
+            self.replace_format_note.setText(
+                f"{layout_name} saiu da lista, mas continua valendo para você."
+            )
+            self.replace_format_button.setText(f"Trocar por {new_format.name}")
+            self.replace_format_button.setToolTip(
+                f"Depois da troca, {layout_name} não aparece mais como opção."
+            )
 
         self._syncing_quick = True
         try:

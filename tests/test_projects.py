@@ -251,6 +251,21 @@ class TestProjectsRegistryAndDialog(unittest.TestCase):
     def test_compute_average_viral_score_empty(self) -> None:
         self.assertEqual(compute_average_viral_score([]), 0.0)
 
+    def test_old_format_is_offered_a_swap_and_never_changes_alone(self) -> None:
+        win = MainWindow()
+        self.addCleanup(win.deleteLater)
+        win.controller.save_options = lambda _options: None
+        win.options.layout_id = "center"
+        win._refresh_summary()
+        self.assertNotIn("center", win.format_cards)
+        self.assertFalse(win.replace_format_row.isHidden())
+        self.assertEqual(win.options.layout_id, "center")
+
+        win.replace_format_button.click()
+        self.assertEqual(win.options.layout_id, "follow")
+        self.assertTrue(win.replace_format_row.isHidden())
+        self.assertTrue(win.format_cards["follow"].is_selected())
+
     def test_integrated_navigation_and_quick_controls_sync(self) -> None:
         win = MainWindow()
         self.assertEqual(win.main_stack.currentIndex(), 0)

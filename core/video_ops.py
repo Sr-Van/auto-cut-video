@@ -449,7 +449,7 @@ def cut_all(
         vertical = (
             options.vertical_enabled
             or options.captions_enabled
-            or options.layout_id != layouts.DEFAULT_LAYOUT_ID
+            or options.layout_id not in (layouts.DEFAULT_LAYOUT_ID, "center")
             or bool(options.aux_audio_path)
         )
 

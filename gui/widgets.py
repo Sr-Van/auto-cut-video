@@ -731,9 +731,9 @@ class PhonePreviewWidget(QWidget):
                 c.alpha(),
             )
 
-        from core.layouts import get_layout
+        from core.layouts import DEFAULT_LAYOUT_ID, get_layout
 
-        layout = get_layout(getattr(opts, "layout_id", "center"))
+        layout = get_layout(getattr(opts, "layout_id", DEFAULT_LAYOUT_ID))
         if not layout.legacy:
             self._paint_layout(painter, phone_rect, opts, layout)
             self._draw_caption(painter, phone_rect, opts)

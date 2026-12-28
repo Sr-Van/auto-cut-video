@@ -42,6 +42,8 @@ class Layout:
     slots: tuple[Slot, ...]
     requires: frozenset = field(default_factory=frozenset)  # {"image"}
     legacy: bool = False  # usa o filtro classico (fundo desfocado + zoom global)
+    # Descontinuado: some da escolha, mas segue funcionando para quem ja usa.
+    hidden: bool = False
     # Legenda: em qual slot fica, onde fica a base do bloco dentro dele
     # (0 = topo do slot, 1 = base) e escala sobre o tamanho do preset.
     caption_slot: int = 0
@@ -73,6 +75,7 @@ LAYOUTS: dict[str, Layout] = {
         description="Vídeo inteiro no centro com fundo desfocado. Bom para uma pessoa só.",
         slots=(Slot("video", 1.0),),
         legacy=True,
+        hidden=True,
         caption_slot=0, caption_anchor=0.68, caption_scale=1.15,
     ),
     "follow": Layout(
@@ -121,12 +124,24 @@ LAYOUTS: dict[str, Layout] = {
     ),
 }
 
-DEFAULT_LAYOUT_ID = "center"
+DEFAULT_LAYOUT_ID = "follow"
+# Formato descontinuado -> sugestao (oferecida com um clique, nunca sozinha).
+LAYOUT_REPLACEMENTS = {"center": "follow"}
 TEXT_SOURCES = ("hook", "title", "custom")
 
 
 def get_layout(layout_id: str | None) -> Layout:
     return LAYOUTS.get(str(layout_id or "").strip(), LAYOUTS[DEFAULT_LAYOUT_ID])
+
+
+def visible_layouts() -> dict[str, Layout]:
+    """Formatos oferecidos na escolha, na ordem de exibicao."""
+    return {key: lay for key, lay in LAYOUTS.items() if not lay.hidden}
+
+
+def layout_replacement_for(layout_id: str | None) -> Layout | None:
+    """Formato sugerido no lugar de um descontinuado, se houver."""
+    return LAYOUTS.get(LAYOUT_REPLACEMENTS.get(layout_id or "", ""))
 
 
 def slot_heights(layout: Layout, total_height: int) -> list[int]:
