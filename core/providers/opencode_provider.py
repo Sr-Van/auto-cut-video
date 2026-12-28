@@ -245,8 +245,13 @@ def automatic_models(found: tuple[str, ...]) -> tuple[str, ...]:
 
 def _error_from(message: str) -> Exception:
     if "free usage limit" in message.lower():
-        # o original traz um link de propaganda do plano pago
-        message = "limite gratuito do OpenCode atingido (free usage limit)"
+        # O servidor da a mesma resposta para limite atingido e para uso fora do OpenCode:
+        # em 2026-12-28 aceitou 8 de 16 pedidos do OpenCode puro e 0 de 10 com agente proprio.
+        # O texto original traz um link de propaganda do plano pago.
+        message = (
+            "limite gratuito do OpenCode atingido, ou ele não aceita os modelos gratuitos "
+            "em outros apps (free usage limit)"
+        )
     return APIHTTPError(429 if _LIMIT_MARKERS.search(message) else 503, message)
 
 
