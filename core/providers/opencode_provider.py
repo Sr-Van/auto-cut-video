@@ -1,9 +1,8 @@
 """OpenCode instalado na maquina, usado pela linha de comando (`opencode run`).
 
-Precisa da versao 2 (pacote npm `@opencode/cli`): na 1 (`opencode-ai`) as analises aceitas
-pelo servidor nao terminavam. O agente e sempre o padrao do OpenCode, que e o uso que os
-modelos gratuitos aceitam: em 2026-12-28, com um agente proprio, o servidor recusou 11 de
-11 pedidos com "free usage limit".
+Precisa do OpenCode 2 ou mais novo (pacote npm `@opencode/cli`). O agente e sempre o
+padrao do OpenCode, que e o uso que os modelos gratuitos aceitam: em 2026-12-28, com um
+agente proprio, o servidor recusou 11 de 11 pedidos com "free usage limit".
 
 So os modelos gratuitos do proprio OpenCode entram, e sem login: cada chamada roda com
 configuracao e dados proprios numa pasta descartavel. Assim o app nunca gasta de uma
@@ -48,12 +47,8 @@ MAX_PARALLEL = 2
 # escolher um, ou se nenhum destes existir mais.
 NO_RETENTION_MODELS = ("deepseek-v4.1-flash-free", "hy4-flash-free")
 
-UPDATE_HINT = (
-    "É a versão 1 do OpenCode; o app precisa da 2. No terminal, rode "
-    "npm uninstall -g opencode-ai e depois npm install -g @opencode/cli."
-)
-
 _AUTO_FALLBACK = 3
+_NOT_FOUND_MESSAGE = "OpenCode não encontrado neste computador."
 
 _FOLDER_PREFIX = "opencode-"
 _OLD_FOLDER_S = 3600.0
@@ -68,20 +63,33 @@ _models_cache: list[str] = []
 _versions: dict[tuple[str, float], int] = {}
 
 
+def _version_key(path: Path) -> tuple[str, float]:
+    return (str(path), path.stat().st_mtime)
+
+
+def _known_too_old(path: Path) -> bool:
+    try:
+        version = _versions.get(_version_key(path))
+    except OSError:
+        return False
+    return version is not None and version < 2
+
+
 def find_executable() -> Path | None:
     """Caminho do opencode, ou None. Barato: pode ser chamado pela interface."""
     configured = os.environ.get(EXECUTABLE_ENV, "").strip()
     if configured:
         path = Path(configured)
-        return path if path.is_file() else None
+        return path if path.is_file() and not _known_too_old(path) else None
 
+    candidates: list[Path] = []
     found = shutil.which("opencode")
     if found:
-        return _behind_npm_shim(Path(found))
+        candidates.append(Path(found))
     # app aberto pelo icone nem sempre herda o PATH do terminal
     home = Path.home()
     name = "opencode.exe" if sys.platform == "win32" else "opencode"
-    candidates = [home / ".opencode" / "bin" / name]
+    candidates.append(home / ".opencode" / "bin" / name)
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA", "")
         if appdata:
@@ -93,29 +101,21 @@ def find_executable() -> Path | None:
             Path("/usr/local/bin") / name,
         ]
     for candidate in candidates:
-        if candidate.is_file():
-            return _behind_npm_shim(candidate)
+        if not candidate.is_file():
+            continue
+        resolved = _behind_npm_shim(candidate)
+        if not _known_too_old(resolved):
+            return resolved
     return None
 
 
 def _behind_npm_shim(path: Path) -> Path:
     """Troca o atalho .cmd do npm pelo programa que ele abre."""
     if path.suffix.lower() in (".cmd", ".bat"):
-        for package in (Path("@opencode", "cli"), Path("opencode-ai")):
-            real = path.parent / "node_modules" / package / "bin" / "opencode.exe"
-            if real.is_file():
-                return real
+        real = path.parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
+        if real.is_file():
+            return real
     return path
-
-
-def is_outdated() -> bool:
-    """Versao 1 instalada pelo npm. Pelo caminho, sem abrir o programa."""
-    path = find_executable()
-    return path is not None and "opencode-ai" in path.resolve().parts
-
-
-def is_ready() -> bool:
-    return find_executable() is not None and not is_outdated()
 
 
 def _config() -> dict:
@@ -196,25 +196,25 @@ def _slot(cancel_event: Event | None) -> Iterator[None]:
 
 
 def _require_executable() -> str:
-    path = find_executable()
-    if path is None:
-        raise RuntimeError("OpenCode não encontrado neste computador.")
-    key = (str(path), path.stat().st_mtime)
-    if key not in _versions:
-        with _disposable_folder() as folder:
-            done = run_cli(
-                [str(path), "--version"],
-                folder=folder,
-                env=_environment(folder),
-                timeout=LIST_TIMEOUT_S,
-            )
-        match = re.search(r"(\d+)\.\d+\.\d+", done.stdout)
-        if match is None:
-            raise RuntimeError("o OpenCode não informou a versão.")
-        _versions[key] = int(match.group(1))
-    if _versions[key] < 2:
-        raise RuntimeError(UPDATE_HINT)
-    return str(path)
+    tried: set[Path] = set()
+    while (path := find_executable()) is not None and path not in tried:
+        tried.add(path)
+        key = _version_key(path)
+        if key not in _versions:
+            with _disposable_folder() as folder:
+                done = run_cli(
+                    [str(path), "--version"],
+                    folder=folder,
+                    env=_environment(folder),
+                    timeout=LIST_TIMEOUT_S,
+                )
+            match = re.search(r"(\d+)\.\d+\.\d+", done.stdout)
+            if match is None:
+                raise RuntimeError("o OpenCode não informou a versão.")
+            _versions[key] = int(match.group(1))
+        if _versions[key] >= 2:
+            return str(path)
+    raise RuntimeError(_NOT_FOUND_MESSAGE)
 
 
 def parse_models(text: str) -> tuple[str, ...]:
@@ -286,13 +286,14 @@ def _event_error(event: dict) -> Exception:
 
 
 def _stop_on_retry(stdout: str) -> None:
-    """Encerra o OpenCode na primeira falha do servidor.
+    """Encerra o OpenCode no primeiro erro ou repeticao do servidor.
 
-    Ele repete sozinho, com esperas crescentes. A analise ja alterna modelos e volta aos
-    que falharam: esperar aqui so atrasaria a troca.
+    Ele pode continuar aberto depois de um `error` ou repetir sozinho com esperas
+    crescentes. A analise ja alterna modelos e volta aos que falharam: esperar aqui so
+    atrasaria a troca.
     """
     for event in _events(stdout):
-        if event.get("type") == "retry":
+        if event.get("type") in ("retry", "error"):
             raise _event_error(event)
 
 
@@ -391,11 +392,11 @@ class OpenCodeProvider(BaseAIProvider):
 
 def check_opencode() -> tuple[str, tuple[str, ...]]:
     """Testa de ponta a ponta com um pedido minimo. ValueError com texto para o usuario."""
-    if find_executable() is None:
-        raise ValueError("o programa não foi encontrado neste computador.")
     try:
         _require_executable()
     except (OSError, RuntimeError) as exc:
+        if str(exc) == _NOT_FOUND_MESSAGE:
+            raise ValueError("o programa não foi encontrado neste computador.") from exc
         raise ValueError(str(exc)) from exc
     models = ordered_models(free_models(refresh=True))
     if not models:

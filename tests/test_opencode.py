@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from core import ai_analyzer
 from core.exceptions import PipelineCancelledError
+from core.local_cli import run_cli
 from core.options import ProcessingOptions
 from core.providers import APIHTTPError, KeyTarget, factory
 from core.providers import opencode_provider as oc
@@ -25,7 +26,7 @@ from pathlib import Path
 args = sys.argv[1:]
 home = Path(__file__).parent
 if args[0] == "--version":
-    old = (home / "versao1.txt").exists()
+    old = (home / "versao_antiga.txt").exists()
     print("1.19.6" if old else "opencode v2.6.7")
     sys.exit(0)
 assert "--standalone" in args  # senao um servico continuaria aberto
@@ -49,6 +50,15 @@ if mode == "limite":
     message = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go"
     event("error", error={"type": "provider.free-limit", "message": message, "status": 429})
     sys.exit(1)
+if mode.startswith("limite:"):
+    if model == mode.split(":", 1)[1]:
+        message = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go"
+        event("error", error={"type": "provider.free-limit", "message": message, "status": 429})
+        sys.exit(1)
+if mode == "limite vivo":
+    message = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go"
+    event("error", error={"type": "provider.free-limit", "message": message, "status": 429})
+    time.sleep(60)
 if mode == "instavel":
     event("retry", attempt=2, error={"type": "provider.internal", "message": "boom", "status": 500})
     time.sleep(60)
@@ -70,21 +80,27 @@ event("step_finish")
 
 
 class OpenCodeCase(unittest.TestCase):
+    def fake(self, folder: Path) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "falso.py").write_text(FAKE, encoding="utf-8")
+        if sys.platform == "win32":
+            exe = folder / "opencode.cmd"
+            exe.write_text(f'@"{sys.executable}" "%~dp0falso.py" %*\n')
+        else:
+            exe = folder / "opencode"
+            exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{folder}/falso.py" "$@"\n')
+            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        return exe
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="opencode_falso_")
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        (self.dir / "falso.py").write_text(FAKE, encoding="utf-8")
-        if sys.platform == "win32":
-            self.exe = self.dir / "opencode.cmd"
-            self.exe.write_text(f'@"{sys.executable}" "%~dp0falso.py" %*\n')
-        else:
-            self.exe = self.dir / "opencode"
-            self.exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.dir}/falso.py" "$@"\n')
-            self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
+        self.exe = self.fake(self.dir)
         self.temp = self.dir / "temp"
         for p in (
             patch.dict(os.environ, {oc.EXECUTABLE_ENV: str(self.exe), "OPENCODE_API_KEY": "paga"}),
+            patch.dict(oc._versions, {}, clear=True),
             patch.object(oc, "TEMP_DIR", self.temp),
         ):
             p.start()
@@ -133,23 +149,37 @@ class TestOpenCodeProvider(OpenCodeCase):
         self.assertNotIn("OPENCODE_API_KEY", call["env"])
         self.assertEqual(list(self.temp.iterdir()), [])  # a transcricao nao fica no disco
 
-    def test_versao_1_pede_para_atualizar(self):
-        (self.dir / "versao1.txt").write_text("")
-        with self.assertRaisesRegex(RuntimeError, "@opencode/cli"):
-            self.analyze()
-        with self.assertRaisesRegex(ValueError, "@opencode/cli"):
-            oc.check_opencode()
+    def test_versao_anterior_a_2_e_tratada_como_nao_encontrada(self):
+        (self.dir / "versao_antiga.txt").write_text("")
+        self.assertEqual(oc.find_executable(), self.exe)
         self.assertEqual(self.provider.fetch_models(), ())
+        self.assertIsNone(oc.find_executable())
+        with self.assertRaisesRegex(ValueError, "não foi encontrado"):
+            oc.check_opencode()
+        self.assertIsNone(factory.local_target(ProcessingOptions()))
+        self.assertEqual(factory.list_available_models([], live=True, local=True), [])
         self.assertEqual(self.calls(), [])
 
-    def test_versao_1_do_npm_e_reconhecida_sem_abrir(self):
-        exe = self.dir / "opencode-ai" / "bin" / "opencode.exe"
-        exe.parent.mkdir(parents=True)
-        exe.write_text("")
-        self.assertTrue(oc.is_ready())
-        with patch.dict(os.environ, {oc.EXECUTABLE_ENV: str(exe)}):
-            self.assertTrue(oc.is_outdated())
-            self.assertEqual(factory.add_local_target([], ProcessingOptions()), [])
+    def test_pula_candidato_anterior_a_2_e_usa_o_2x_conhecido(self):
+        old = self.exe
+        (self.dir / "versao_antiga.txt").write_text("")
+        home = self.dir / "home"
+        if sys.platform == "win32":
+            new = self.fake(self.dir / "appdata" / "npm")
+            env = {oc.EXECUTABLE_ENV: "", "APPDATA": str(self.dir / "appdata")}
+        else:
+            new = self.fake(home / ".opencode" / "bin")
+            env = {oc.EXECUTABLE_ENV: ""}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(Path, "home", lambda: home),
+            patch.object(oc.shutil, "which", lambda _name: str(old)),
+        ):
+            self.assertEqual(oc._require_executable(), str(new))
+
+    def test_find_executable_nao_abre_processo(self):
+        with patch.object(oc, "run_cli", side_effect=AssertionError("abriu processo")):
+            self.assertEqual(oc.find_executable(), self.exe)
 
     def test_limite_interrompe_as_repeticoes_internas(self):
         for mode, status in (("limite", 429), ("instavel", 500), ("sem rede", 503)):
@@ -208,16 +238,12 @@ class TestOpenCodeProvider(OpenCodeCase):
 
     def test_atalho_do_npm_aponta_para_o_programa(self):
         shim = self.dir / "npm" / "opencode.cmd"
-        real = shim.parent / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"
+        real = shim.parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
         real.parent.mkdir(parents=True)
         shim.write_text("")
         self.assertEqual(oc._behind_npm_shim(shim), shim)
         real.write_text("")
         self.assertEqual(oc._behind_npm_shim(shim), real)
-        v2 = shim.parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
-        v2.parent.mkdir(parents=True)
-        v2.write_text("")
-        self.assertEqual(oc._behind_npm_shim(shim), v2)
 
     def test_pasta_antiga_de_um_app_encerrado_e_apagada(self):
         old, recent = self.temp / "opencode-velha", self.temp / "opencode-nova"
@@ -238,6 +264,34 @@ class TestOpenCodeProvider(OpenCodeCase):
         with patch.dict(os.environ, {oc.EXECUTABLE_ENV: "nao-existe"}):
             with self.assertRaisesRegex(ValueError, "não foi encontrado"):
                 oc.check_opencode()
+
+    def test_run_cli_no_prazo_checa_saida_escrita_e_sem_saida_da_timeout(self):
+        chamadas = []
+        limite = time.monotonic() + 2.5  # um pouco antes do prazo de 3 s
+
+        def check(texto):
+            chamadas.append(texto)
+            if time.monotonic() >= limite:
+                raise RuntimeError("saida final")
+
+        start = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "saida final"):
+            run_cli(
+                [sys.executable, "-c", "import time; print('evento', flush=True); time.sleep(60)"],
+                folder=self.dir / "cli1",
+                env=os.environ.copy(),
+                timeout=3.0,
+                check_output=check,
+            )
+        self.assertIn("evento", chamadas[-1])
+        self.assertLess(time.monotonic() - start, 10)
+        with self.assertRaises(TimeoutError):
+            run_cli(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                folder=self.dir / "cli2",
+                env=os.environ.copy(),
+                timeout=0.3,
+            )
 
 
 class TestOpenCodeNaAnalise(OpenCodeCase):
@@ -274,6 +328,52 @@ class TestOpenCodeNaAnalise(OpenCodeCase):
                 ai_analyzer.analyze(self.SEGMENTS, options=ProcessingOptions())
         self.assertEqual(len(self.calls()), 1)
         self.assertLess(time.monotonic() - start, 10)
+
+    def test_limite_em_um_modelo_escolhido_tenta_o_proximo_na_hora(self):
+        self.mode("limite:big-pickle")
+        with patch.object(ai_analyzer, "API_KEYS", []):
+            clips = ai_analyzer.analyze(
+                self.SEGMENTS, options=ProcessingOptions(ai_model="opencode:big-pickle")
+            )
+        self.assertEqual(len(clips), 1)
+        self.assertEqual(
+            [c["model"] for c in self.calls()],
+            ["big-pickle", "deepseek-v4.1-flash-free"],
+        )
+
+    def test_limite_gratuito_em_todos_chama_cada_modelo_uma_vez(self):
+        self.mode("limite")
+        start = time.monotonic()
+        with patch.object(ai_analyzer, "API_KEYS", []):
+            with self.assertRaisesRegex(RuntimeError, "limite gratuito do OpenCode"):
+                ai_analyzer.analyze(
+                    self.SEGMENTS,
+                    options=ProcessingOptions(ai_model="opencode:big-pickle"),
+                )
+        self.assertEqual(
+            [c["model"] for c in self.calls()],
+            ["big-pickle", "deepseek-v4.1-flash-free"],
+        )
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_automatico_continua_sem_modelos_com_retencao_no_limite(self):
+        self.mode("limite")
+        with patch.object(ai_analyzer, "API_KEYS", []):
+            with self.assertRaisesRegex(RuntimeError, "limite gratuito do OpenCode"):
+                ai_analyzer.analyze(self.SEGMENTS, options=ProcessingOptions())
+        self.assertEqual(
+            [c["model"] for c in self.calls()], ["deepseek-v4.1-flash-free"]
+        )
+        self.assertNotIn("big-pickle", [c["model"] for c in self.calls()])
+
+    def test_erro_429_encerra_processo_que_continua_vivo(self):
+        self.mode("limite vivo")
+        start = time.monotonic()
+        with self.assertRaises(APIHTTPError) as ctx:
+            self.analyze()
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(list(self.temp.iterdir()), [])
 
     def test_automatico_evita_modelos_que_treinam_com_o_texto(self):
         self.assertEqual(
@@ -339,13 +439,27 @@ class TestOpenCodeNaTela(OpenCodeCase):
             dialog = self.dialog()
             self.assertFalse(dialog.opencode_install_btn.isHidden())
             self.assertEqual(dialog.opencode_test_btn.text(), "Verificar")
-        with patch.object(oc, "is_outdated", lambda: True):
+            self.assertIn("Não encontrado", dialog.opencode_status.text())
+        with patch("gui.ai_model_picker.AIModelPicker.refresh"):
             dialog._sync_opencode()
-            self.assertFalse(dialog.opencode_install_btn.isHidden())
-            self.assertIn("@opencode/cli", dialog.opencode_status.text())
-        dialog._sync_opencode()
         self.assertTrue(dialog.opencode_install_btn.isHidden())
         self.assertEqual(dialog.opencode_test_btn.text(), "Testar")
+
+    def test_programa_revelado_anterior_a_2_aparece_desligado(self):
+        dialog = self.dialog()
+        self.assertTrue(dialog.opencode_install_btn.isHidden())
+        emitted = []
+        dialog.api_keys_changed.connect(lambda: emitted.append(True))
+        oc._versions[oc._version_key(self.exe)] = 1
+        with patch("gui.ai_model_picker.AIModelPicker.refresh"):
+            dialog.ai_model.loaded.emit()
+            self.assertFalse(dialog.opencode_install_btn.isHidden())
+            self.assertIn("Não encontrado", dialog.opencode_status.text())
+            self.assertEqual(len(emitted), 1)
+            dialog.opencode_status.setText("texto posto")
+            dialog.ai_model.loaded.emit()
+            self.assertEqual(dialog.opencode_status.text(), "texto posto")
+            self.assertEqual(len(emitted), 1)
 
     def test_tela_principal_libera_sem_chave_de_api(self):
         from gui.window.source_state import SourceStateMixin

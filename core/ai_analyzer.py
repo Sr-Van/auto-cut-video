@@ -799,7 +799,7 @@ def analyze(
 
 
 class _SharedKeyState:
-    """Chaves descartadas e em espera, divididas entre os blocos em paralelo.
+    """Chaves descartadas, modelos esgotados e chaves em espera, divididos entre os blocos em paralelo.
 
     Sem isso cada bloco redescobriria o mesmo 401/429. Modelos indisponiveis ficam por
     bloco: um limite de tokens por minuto pode atingir um bloco e nao outro.
@@ -809,6 +809,7 @@ class _SharedKeyState:
         self.lock = Lock()
         self.stop = Event()
         self.dropped: set[tuple[str, str]] = set()
+        self.exhausted: set[tuple[str, str]] = set()
         self.cooldown: dict[tuple[str, str], float] = {}
 
     def drop(self, key_id: tuple[str, str]) -> None:
@@ -818,6 +819,14 @@ class _SharedKeyState:
     def is_dropped(self, key_id: tuple[str, str]) -> bool:
         with self.lock:
             return key_id in self.dropped
+
+    def exhaust(self, model_key: tuple[str, str]) -> None:
+        with self.lock:
+            self.exhausted.add(model_key)
+
+    def is_exhausted(self, model_key: tuple[str, str]) -> bool:
+        with self.lock:
+            return model_key in self.exhausted
 
     def cool_until(self, key_id: tuple[str, str], when: float) -> None:
         with self.lock:
@@ -893,7 +902,11 @@ def _analyze_single_block(
             if state.is_dropped(target.id):
                 continue
             model_key = (target.provider, model)
-            if model_key in dead_models or model_key in overloaded_models:
+            if (
+                model_key in dead_models
+                or model_key in overloaded_models
+                or state.is_exhausted(model_key)
+            ):
                 continue
 
             # Se a chave esta em cooldown temporario (RPM)
@@ -1013,6 +1026,13 @@ def _analyze_single_block(
 
                 # 4) Cota / Rate Limit da chave (429 / 402)
                 if _is_quota(exc) or _status_code(exc) == 402:
+                    if _is_local(target):
+                        _emit_retry(
+                            progress_callback,
+                            f"Limite atingido em {model} ({target.provider_name}); tentando o próximo modelo...",
+                        )
+                        state.exhaust(model_key)
+                        continue
                     if _is_daily_or_billing_quota(exc):
                         _emit_retry(
                             progress_callback,

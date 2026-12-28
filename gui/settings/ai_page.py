@@ -103,6 +103,7 @@ class AiPageMixin:
         )
 
         self.ai_model = AIModelPicker()
+        self.ai_model.loaded.connect(self._on_models_loaded)
         layout.addWidget(
             _field_box(
                 "Modelo de IA",
@@ -174,6 +175,7 @@ class AiPageMixin:
 
     def _build_opencode_box(self, layout) -> None:
         self._opencode_job = None
+        self._opencode_available: bool | None = None
         row = QHBoxLayout()
         row.setSpacing(8)
         self.opencode_enabled = Switch("Usar o OpenCode instalado neste computador")
@@ -275,17 +277,15 @@ class AiPageMixin:
 
     def _sync_opencode(self) -> None:
         """Reflete se o OpenCode esta instalado e ligado, sem abrir o programa."""
-        installed = opencode_provider.find_executable() is not None
-        ready = opencode_provider.is_ready()
+        available = opencode_provider.find_executable() is not None
+        self._opencode_available = available
         enabled = self.opencode_enabled.isChecked()
-        self.opencode_install_btn.setVisible(not ready)
+        self.opencode_install_btn.setVisible(not available)
         if self._opencode_job is None:
             self.opencode_test_btn.setEnabled(True)
-            self.opencode_test_btn.setText("Testar" if installed else "Verificar")
-            if not installed:
+            self.opencode_test_btn.setText("Testar" if available else "Verificar")
+            if not available:
                 text = "Não encontrado. Depois de instalar, clique em Verificar."
-            elif not ready:
-                text = opencode_provider.UPDATE_HINT
             elif enabled:
                 text = (
                     "Instalado. Entra depois das chaves de API, ou sozinho sem elas, "
@@ -294,7 +294,15 @@ class AiPageMixin:
             else:
                 text = "Instalado, mas desligado."
             self.opencode_status.setText(text)
-        self.ai_model.set_local(ready and enabled)
+        self.ai_model.set_local(available and enabled)
+
+    def _on_models_loaded(self) -> None:
+        """Sincroniza se a disponibilidade do OpenCode mudou desde a ultima checagem."""
+        if self._opencode_available is None:
+            return
+        if (opencode_provider.find_executable() is not None) != self._opencode_available:
+            self._sync_opencode()
+            self.api_keys_changed.emit()
 
     def _on_opencode_toggled(self, _checked: bool) -> None:
         self._sync_opencode()

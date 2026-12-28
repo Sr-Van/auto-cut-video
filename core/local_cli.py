@@ -63,8 +63,9 @@ def run_cli(
 ) -> subprocess.CompletedProcess:
     """Roda `cmd` em `folder/trabalho` (vazia) e devolve a saida em texto.
 
-    `check_output` recebe o stdout acumulado sempre que ele cresce; se levantar, o processo e
-    encerrado e a excecao segue. Estourar `timeout` levanta `TimeoutError`.
+    `check_output` recebe o stdout acumulado sempre que ele cresce e uma ultima vez ao
+    estourar `timeout`; se levantar, o processo e encerrado e a excecao segue. Estourar
+    `timeout` sem excecao de `check_output` levanta `TimeoutError`.
     """
     check_cancelled(cancel_event)
     work = folder / "trabalho"
@@ -94,6 +95,8 @@ def run_cli(
                 if cancel_event is not None and cancel_event.is_set():
                     raise PipelineCancelledError()
                 if time.monotonic() >= deadline:
+                    if check_output is not None:
+                        check_output(_read(paths["saida"]))
                     raise TimeoutError(f"sem resposta em {timeout:.0f} s")
                 if check_output is not None:
                     size = paths["saida"].stat().st_size
