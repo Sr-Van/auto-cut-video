@@ -133,7 +133,7 @@ def local_target(options: ProcessingOptions | None = None) -> KeyTarget | None:
         return None
     provider_obj = get_provider("opencode")
     found = provider_obj.fetch_models()
-    models = found or provider_obj.default_models
+    models = opencode_provider.automatic_models(found) or provider_obj.default_models
     preferred = _preferred_model(options, provider_obj.provider_id)
     # um modelo que deixou de ser gratuito some da lista e nao pode ser usado
     if preferred and (preferred in found or not found):
@@ -143,7 +143,7 @@ def local_target(options: ProcessingOptions | None = None) -> KeyTarget | None:
         provider_name=provider_obj.provider_name,
         api_key="",
         base_url="",
-        models=models[: opencode_provider.AUTO_MAX_MODELS],
+        models=models,
     )
 
 

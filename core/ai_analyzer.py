@@ -498,6 +498,7 @@ def _is_daily_or_billing_quota(exc) -> bool:
         "credits",
         "credit balance",
         "free-models-per-day",
+        "free usage limit",
     )
     return any(m in text for m in markers)
 

@@ -205,7 +205,8 @@ class AiPageMixin:
         layout.addWidget(
             label(
                 "O programa roda aqui, mas a transcrição é enviada aos servidores do OpenCode. "
-                "Alguns modelos gratuitos podem usar esse texto para treino.",
+                "O automático usa os modelos sem retenção de dados; outros gratuitos, se você "
+                "escolher um deles acima, podem usar esse texto para treino.",
                 "Note",
                 wrap=True,
             )

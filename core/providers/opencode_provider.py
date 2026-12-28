@@ -38,10 +38,12 @@ LIST_TIMEOUT_S = 30.0
 TEST_TIMEOUT_S = 90.0
 # Cada processo usa cerca de 500 MB de memoria.
 MAX_PARALLEL = 2
-# Modelos tentados no automatico: a lista gratuita e longa e cada falha custa segundos.
-AUTO_MAX_MODELS = 4
-# Anunciados pelo OpenCode como sem retencao de dados: vem primeiro no automatico.
+# Sem retencao nem treino com os dados, segundo https://opencode.ai/docs/zen. O automatico
+# fica neles; os outros gratuitos podem treinar com o texto e so entram se o usuario
+# escolher um, ou se nenhum destes existir mais.
 NO_RETENTION_MODELS = ("deepseek-v4.1-flash-free", "hy4-flash-free")
+
+_AUTO_FALLBACK = 3
 
 _AGENT = "cortes"
 _FOLDER_PREFIX = "opencode-"
@@ -237,7 +239,14 @@ def ordered_models(found: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
     return tuple(first + [m for m in found if m not in first])
 
 
+def automatic_models(found: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(m for m in found if m in NO_RETENTION_MODELS) or found[:_AUTO_FALLBACK]
+
+
 def _error_from(message: str) -> Exception:
+    if "free usage limit" in message.lower():
+        # o original traz um link de propaganda do plano pago
+        message = "limite gratuito do OpenCode atingido (free usage limit)"
     return APIHTTPError(429 if _LIMIT_MARKERS.search(message) else 503, message)
 
 
@@ -279,6 +288,8 @@ def parse_answer(stdout: str) -> str:
             data = error.get("data") or {}
             message = str(data.get("message") or error.get("name") or "erro desconhecido")
             status = data.get("statusCode")
+            if status == 429:
+                raise _error_from(message)
             if isinstance(status, int):
                 raise APIHTTPError(status, message)
             raise RuntimeError(f"OpenCode: {message}")

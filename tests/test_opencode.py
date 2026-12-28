@@ -49,7 +49,7 @@ def stream_error(message):
 if mode == "trava":
     time.sleep(60)
 if mode == "limite":
-    stream_error("AI_APICallError: Rate limit exceeded")
+    stream_error("AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai/go?utm=x)")
     time.sleep(60)
 if mode == "instavel":
     stream_error("AI_APICallError: erro 500")
@@ -147,6 +147,7 @@ class TestOpenCodeProvider(OpenCodeCase):
                 with self.assertRaises(APIHTTPError) as ctx:
                     self.analyze()
                 self.assertEqual(ctx.exception.status_code, status)
+                self.assertNotIn("http", str(ctx.exception).split(":", 1)[1])
                 self.assertLess(time.monotonic() - start, 15)
 
     def test_erro_do_modelo_guarda_o_codigo_http(self):
@@ -227,6 +228,23 @@ class TestOpenCodeNaAnalise(OpenCodeCase):
             clips = ai_analyzer.analyze(self.SEGMENTS, options=ProcessingOptions())
         self.assertEqual(len(clips), 1)
         self.assertEqual(self.calls()[0]["model"], "deepseek-v4.1-flash-free")
+
+    def test_limite_gratuito_nao_insiste(self):
+        self.mode("limite")
+        start = time.monotonic()
+        with patch.object(ai_analyzer, "API_KEYS", []):
+            with self.assertRaisesRegex(RuntimeError, "limite gratuito do OpenCode"):
+                ai_analyzer.analyze(self.SEGMENTS, options=ProcessingOptions())
+        self.assertEqual(len(self.calls()), 1)
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_automatico_evita_modelos_que_treinam_com_o_texto(self):
+        self.assertEqual(
+            factory.local_target(ProcessingOptions()).models, ("deepseek-v4.1-flash-free",)
+        )
+        chosen = factory.local_target(ProcessingOptions(ai_model="opencode:big-pickle"))
+        self.assertEqual(chosen.models, ("big-pickle", "deepseek-v4.1-flash-free"))
+        self.assertEqual(oc.automatic_models(("x", "y")), ("x", "y"))
 
     def test_so_entra_depois_de_todos_os_modelos_das_chaves(self):
         real = ai_analyzer._call_with_schema_fallback
