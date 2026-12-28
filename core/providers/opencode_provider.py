@@ -271,6 +271,10 @@ def _event_error(event: dict) -> Exception:
     error = event.get("error") or {}
     message = str(error.get("message") or error.get("type") or "erro desconhecido")
     status = error.get("status")
+    if status is None:
+        status = (error.get("data") or {}).get("statusCode")
+    if isinstance(status, str) and status.strip().isdecimal():
+        status = int(status.strip())
     if "free usage limit" in message.lower():
         # o original manda assinar o plano pago
         message = "limite gratuito do OpenCode atingido (free usage limit)"

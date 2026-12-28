@@ -168,6 +168,27 @@ class TestOpenCodeProvider(OpenCodeCase):
             self.analyze()
         self.assertEqual(ctx.exception.status_code, 401)
 
+    def test_erro_do_modelo_le_status_em_texto_ou_no_data(self):
+        for erro, status in (
+            ({"status": "429"}, 429),
+            ({"status": " 410 "}, 410),
+            ({"status": None, "data": {"statusCode": "429"}}, 429),
+        ):
+            with self.subTest(erro):
+                evento = {"type": "error", "error": erro}
+                with self.assertRaises(APIHTTPError) as ctx:
+                    oc.parse_answer(json.dumps(evento))
+                self.assertEqual(ctx.exception.status_code, status)
+        for erro in (
+            {"status": "abc"},
+            {"status": None, "data": None},
+            {"data": {"statusCode": None}},
+        ):
+            with self.subTest(erro):
+                evento = {"type": "error", "error": erro}
+                with self.assertRaises(RuntimeError):
+                    oc.parse_answer(json.dumps(evento))
+
     def test_sem_resposta_vira_erro_claro(self):
         self.mode("vazio")
         with self.assertRaisesRegex(RuntimeError, "sem resposta"):
