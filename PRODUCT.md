@@ -49,7 +49,7 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
 
 ## Evidence on Hand
 
-- Working PySide6 desktop app (`main.py`, `gui/main_window.py`, `gui/settings_dialog.py`, `gui/projects_dialog.py`, `gui/widgets.py`, `gui/theme.py`).
+- Working PySide6 desktop app (`main.py`, `gui/main_window.py`, `gui/settings_dialog.py`, `gui/projects_dialog.py`, `gui/widgets/`, `gui/settings/`, `gui/window/`, `gui/theme.py`).
 - Working core pipeline and provider rotation (`core/pipeline.py`, `core/ai_analyzer.py`, `core/render.py`, `core/captions/`, `core/providers/`).
 - Working secondary web studio (`site/index.html`, `site/server.py`, `site/README.md`).
 - Automated test suite (`tests/`).
