@@ -93,7 +93,7 @@ class SourceStateMixin:
         return keys, providers
 
     def _opencode_ready(self) -> bool:
-        return self.options.opencode_enabled and opencode_provider.find_executable() is not None
+        return self.options.opencode_enabled and opencode_provider.is_ready()
 
     def _environment_issues(self) -> list[str]:
         issues = []

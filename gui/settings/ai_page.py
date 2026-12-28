@@ -276,13 +276,16 @@ class AiPageMixin:
     def _sync_opencode(self) -> None:
         """Reflete se o OpenCode esta instalado e ligado, sem abrir o programa."""
         installed = opencode_provider.find_executable() is not None
+        ready = opencode_provider.is_ready()
         enabled = self.opencode_enabled.isChecked()
-        self.opencode_install_btn.setVisible(not installed)
+        self.opencode_install_btn.setVisible(not ready)
         if self._opencode_job is None:
             self.opencode_test_btn.setEnabled(True)
             self.opencode_test_btn.setText("Testar" if installed else "Verificar")
             if not installed:
                 text = "Não encontrado. Depois de instalar, clique em Verificar."
+            elif not ready:
+                text = opencode_provider.UPDATE_HINT
             elif enabled:
                 text = (
                     "Instalado. Entra depois das chaves de API, ou sozinho sem elas, "
@@ -291,7 +294,7 @@ class AiPageMixin:
             else:
                 text = "Instalado, mas desligado."
             self.opencode_status.setText(text)
-        self.ai_model.set_local(installed and enabled)
+        self.ai_model.set_local(ready and enabled)
 
     def _on_opencode_toggled(self, _checked: bool) -> None:
         self._sync_opencode()

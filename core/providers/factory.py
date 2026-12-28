@@ -118,7 +118,7 @@ def list_available_models(
             live_set = set(fetched)
             recommended = [m for m in recommended if m in live_set] or recommended
         result.append((provider_id, name, tuple(recommended + extras)))
-    if local and opencode_provider.find_executable() is not None:
+    if local and opencode_provider.is_ready():
         provider_obj = get_provider("opencode")
         models = (provider_obj.fetch_models() if live else ()) or provider_obj.default_models
         result.append((provider_obj.provider_id, provider_obj.provider_name, models))
@@ -129,7 +129,7 @@ def local_target(options: ProcessingOptions | None = None) -> KeyTarget | None:
     """OpenCode como alvo da analise, se estiver ligado em Ajustes e instalado."""
     if not getattr(options, "opencode_enabled", True):
         return None
-    if opencode_provider.find_executable() is None:
+    if not opencode_provider.is_ready():
         return None
     provider_obj = get_provider("opencode")
     found = provider_obj.fetch_models()

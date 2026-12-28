@@ -1,7 +1,7 @@
 """Execucao de CLIs de IA instalados na maquina (opencode e os que vierem depois).
 
 Entrada e saida passam por arquivos, nao por pipes: um CLI que demora a ler a entrada
-nao bloqueia a thread, e o stderr pode ser lido enquanto o processo ainda roda.
+nao bloqueia a thread, e a saida pode ser lida enquanto o processo ainda roda.
 """
 
 from __future__ import annotations
@@ -59,11 +59,11 @@ def run_cli(
     stdin_text: str = "",
     timeout: float,
     cancel_event: Event | None = None,
-    check_stderr: Callable[[str], None] | None = None,
+    check_output: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess:
     """Roda `cmd` em `folder/trabalho` (vazia) e devolve a saida em texto.
 
-    `check_stderr` recebe o stderr acumulado a cada volta; se levantar, o processo e
+    `check_output` recebe o stdout acumulado sempre que ele cresce; se levantar, o processo e
     encerrado e a excecao segue. Estourar `timeout` levanta `TimeoutError`.
     """
     check_cancelled(cancel_event)
@@ -88,18 +88,18 @@ def run_cli(
             start_new_session=sys.platform != "win32",
         )
         deadline = time.monotonic() + timeout
-        seen, log = 0, ""
+        seen = 0
         try:
             while proc.poll() is None:
                 if cancel_event is not None and cancel_event.is_set():
                     raise PipelineCancelledError()
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"sem resposta em {timeout:.0f} s")
-                if check_stderr is not None:
-                    size = paths["erros"].stat().st_size
+                if check_output is not None:
+                    size = paths["saida"].stat().st_size
                     if size != seen:
-                        seen, log = size, _read(paths["erros"])
-                    check_stderr(log)
+                        seen = size
+                        check_output(_read(paths["saida"]))
                 time.sleep(_POLL_S)
         finally:
             kill_tree(proc)

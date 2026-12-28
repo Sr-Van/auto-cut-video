@@ -1,5 +1,10 @@
 """OpenCode instalado na maquina, usado pela linha de comando (`opencode run`).
 
+Precisa da versao 2 (pacote npm `@opencode/cli`): na 1 (`opencode-ai`) as analises aceitas
+pelo servidor nao terminavam. O agente e sempre o padrao do OpenCode, que e o uso que os
+modelos gratuitos aceitam: em 2026-12-28, com um agente proprio, o servidor recusou 11 de
+11 pedidos com "free usage limit".
+
 So os modelos gratuitos do proprio OpenCode entram, e sem login: cada chamada roda com
 configuracao e dados proprios numa pasta descartavel. Assim o app nunca gasta de uma
 conta paga do usuario, nao herda as regras pessoais dele (AGENTS.md, plugins, MCP) e nao
@@ -43,23 +48,24 @@ MAX_PARALLEL = 2
 # escolher um, ou se nenhum destes existir mais.
 NO_RETENTION_MODELS = ("deepseek-v4.1-flash-free", "hy4-flash-free")
 
+UPDATE_HINT = (
+    "É a versão 1 do OpenCode; o app precisa da 2. No terminal, rode "
+    "npm uninstall -g opencode-ai e depois npm install -g @opencode/cli."
+)
+
 _AUTO_FALLBACK = 3
 
-_AGENT = "cortes"
 _FOLDER_PREFIX = "opencode-"
 _OLD_FOLDER_S = 3600.0
-_MODEL_LINE = re.compile(r"^opencode/(\S+)[ \t]*\r?\n(?=\{)", re.MULTILINE)
-_STREAM_ERROR = re.compile(r'message="stream error".*?error\.error="([^"]*)"')
-_LIMIT_MARKERS = re.compile(
-    r"rate.?limit|too many requests|quota|usage limit|free usage|limit exceeded|\b429\b",
-    re.IGNORECASE,
-)
-# Folga para ele encerrar sozinho depois de uma falha e informar o codigo HTTP.
-_EXIT_GRACE_S = 2.0
+_MODEL_LINE = re.compile(r"^opencode/(\S+)\s*$", re.MULTILINE)
+# A lista da versao 2 nao traz o custo; sem login so aparecem os gratuitos.
+_FREE_NAME = re.compile(r"-free$|^big-pickle$")
+_NO_TOOLS = "Responda direto, em texto, sem usar ferramentas.\n\n"
 
 _slots = BoundedSemaphore(MAX_PARALLEL)
 _models_lock = Lock()
-_models_cache: dict[str, tuple[str, ...]] = {}
+_models_cache: list[str] = []
+_versions: dict[tuple[str, float], int] = {}
 
 
 def find_executable() -> Path | None:
@@ -95,29 +101,37 @@ def find_executable() -> Path | None:
 def _behind_npm_shim(path: Path) -> Path:
     """Troca o atalho .cmd do npm pelo programa que ele abre."""
     if path.suffix.lower() in (".cmd", ".bat"):
-        real = path.parent / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"
-        if real.is_file():
-            return real
+        for package in (Path("@opencode", "cli"), Path("opencode-ai")):
+            real = path.parent / "node_modules" / package / "bin" / "opencode.exe"
+            if real.is_file():
+                return real
     return path
 
 
-def _config(system_prompt: str) -> dict:
-    """Sem ferramentas: o modelo so responde texto, nunca le ou altera arquivos."""
-    deny = {"*": "deny"}
+def is_outdated() -> bool:
+    """Versao 1 instalada pelo npm. Pelo caminho, sem abrir o programa."""
+    path = find_executable()
+    return path is not None and "opencode-ai" in path.resolve().parts
+
+
+def is_ready() -> bool:
+    return find_executable() is not None and not is_outdated()
+
+
+def _config() -> dict:
+    """Toda ferramenta pede permissao, e o `run` recusa sozinho o que pede.
+
+    Assim uma transcricao com instrucoes maliciosas nao le arquivos nem executa comandos.
+    """
     return {
-        "enabled_providers": ["opencode"],
-        "permission": deny,
-        "snapshot": False,
+        "policies": [
+            {"action": "provider.use", "resource": "*", "effect": "deny"},
+            {"action": "provider.use", "resource": "opencode", "effect": "allow"},
+        ],
+        "permissions": [{"action": "*", "resource": "*", "effect": "ask"}],
+        "snapshots": False,
         "share": "disabled",
-        "autoupdate": False,
-        "agent": {
-            _AGENT: {
-                "mode": "primary",
-                "prompt": system_prompt,
-                "temperature": TEMPERATURA,
-                "permission": deny,
-            }
-        },
+        "update": "disable",
     }
 
 
@@ -128,6 +142,7 @@ def _environment(folder: Path) -> dict[str, str]:
         XDG_DATA_HOME=str(folder / "dados"),
         XDG_STATE_HOME=str(folder / "estado"),
         OPENCODE_DISABLE_PROJECT_CONFIG="1",
+        OPENCODE_CONFIG_PROJECT_DISABLE="1",
         OPENCODE_DISABLE_CLAUDE_CODE="1",
         OPENCODE_DISABLE_AUTOUPDATE="1",
     )
@@ -155,7 +170,7 @@ def _delete_old_folders(root: Path) -> None:
 
 
 @contextmanager
-def _disposable_folder(system_prompt: str = "") -> Iterator[Path]:
+def _disposable_folder() -> Iterator[Path]:
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
     _delete_old_folders(TEMP_DIR)
     folder = Path(tempfile.mkdtemp(prefix=_FOLDER_PREFIX, dir=TEMP_DIR))
@@ -163,7 +178,7 @@ def _disposable_folder(system_prompt: str = "") -> Iterator[Path]:
         config = folder / "config" / "opencode" / "opencode.json"
         config.parent.mkdir(parents=True)
         config.write_text(
-            json.dumps(_config(system_prompt), ensure_ascii=False), encoding="utf-8"
+            json.dumps(_config()), encoding="utf-8"
         )
         yield folder
     finally:
@@ -184,49 +199,48 @@ def _require_executable() -> str:
     path = find_executable()
     if path is None:
         raise RuntimeError("OpenCode não encontrado neste computador.")
+    key = (str(path), path.stat().st_mtime)
+    if key not in _versions:
+        with _disposable_folder() as folder:
+            done = run_cli(
+                [str(path), "--version"],
+                folder=folder,
+                env=_environment(folder),
+                timeout=LIST_TIMEOUT_S,
+            )
+        match = re.search(r"(\d+)\.\d+\.\d+", done.stdout)
+        if match is None:
+            raise RuntimeError("o OpenCode não informou a versão.")
+        _versions[key] = int(match.group(1))
+    if _versions[key] < 2:
+        raise RuntimeError(UPDATE_HINT)
     return str(path)
 
 
-def parse_models(text: str) -> dict[str, tuple[str, ...]]:
-    """Le `opencode models opencode --verbose`: {modelo gratuito: niveis de raciocinio}."""
-    decoder = json.JSONDecoder()
-    models: dict[str, tuple[str, ...]] = {}
-    pos = 0
-    while match := _MODEL_LINE.search(text, pos):
-        try:
-            data, pos = decoder.raw_decode(text, match.end())
-        except ValueError:
-            pos = match.end()
-            continue
-        cost = data.get("cost") or {}
-        # custo ausente nao e custo zero
-        if cost.get("input") != 0 or cost.get("output") != 0:
-            continue
-        models[match.group(1)] = tuple(data.get("variants") or {})
-    return models
+def parse_models(text: str) -> tuple[str, ...]:
+    return tuple(name for name in _MODEL_LINE.findall(text) if _FREE_NAME.search(name))
 
 
-def free_models(*, refresh: bool = False) -> dict[str, tuple[str, ...]]:
+def free_models(*, refresh: bool = False) -> tuple[str, ...]:
     """Modelos gratuitos do OpenCode instalado. Vazio se ele falhar ou nao existir."""
     with _models_lock:
         if _models_cache and not refresh:
-            return dict(_models_cache)
+            return tuple(_models_cache)
         try:
             executable = _require_executable()
             with _disposable_folder() as folder:
                 done = run_cli(
-                    [executable, "models", "opencode", "--verbose", "--pure"],
+                    [executable, "models", "--standalone"],
                     folder=folder,
                     env=_environment(folder),
                     timeout=LIST_TIMEOUT_S,
                 )
             found = parse_models(done.stdout)
         except (OSError, RuntimeError):  # TimeoutError e um OSError
-            found = {}
+            found = ()
         if found:
-            _models_cache.clear()
-            _models_cache.update(found)
-        return dict(_models_cache)
+            _models_cache[:] = found
+        return tuple(_models_cache)
 
 
 def reset_models_cache() -> None:
@@ -234,7 +248,7 @@ def reset_models_cache() -> None:
         _models_cache.clear()
 
 
-def ordered_models(found: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+def ordered_models(found: tuple[str, ...]) -> tuple[str, ...]:
     first = [m for m in NO_RETENTION_MODELS if m in found]
     return tuple(first + [m for m in found if m not in first])
 
@@ -243,61 +257,49 @@ def automatic_models(found: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(m for m in found if m in NO_RETENTION_MODELS) or found[:_AUTO_FALLBACK]
 
 
-def _error_from(message: str) -> Exception:
-    if "free usage limit" in message.lower():
-        # O servidor da a mesma resposta para limite atingido e para uso fora do OpenCode:
-        # em 2026-12-28 aceitou 8 de 16 pedidos do OpenCode puro e 0 de 10 com agente proprio.
-        # O texto original traz um link de propaganda do plano pago.
-        message = (
-            "limite gratuito do OpenCode atingido, ou ele não aceita os modelos gratuitos "
-            "em outros apps (free usage limit)"
-        )
-    return APIHTTPError(429 if _LIMIT_MARKERS.search(message) else 503, message)
-
-
-class _RetryGuard:
-    """Encerra o OpenCode na primeira falha do servidor.
-
-    Ele repete sozinho, com esperas de segundos a horas (num limite de uso). A analise ja
-    alterna modelos e volta aos que falharam: esperar aqui so atrasaria a troca.
-    """
-
-    def __init__(self) -> None:
-        self.first_error_at: float | None = None
-
-    def __call__(self, stderr: str) -> None:
-        errors = _STREAM_ERROR.findall(stderr)
-        if not errors:
-            return
-        now = time.monotonic()
-        if self.first_error_at is None:
-            self.first_error_at = now
-        if _LIMIT_MARKERS.search(errors[0]) or now - self.first_error_at >= _EXIT_GRACE_S:
-            raise _error_from(errors[0])
-
-
-def parse_answer(stdout: str) -> str:
-    """Junta o texto dos eventos de `run --format json`; erro do modelo vira excecao."""
-    texts: list[str] = []
+def _events(stdout: str) -> Iterator[dict]:
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict):
-            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _event_error(event: dict) -> Exception:
+    error = event.get("error") or {}
+    message = str(error.get("message") or error.get("type") or "erro desconhecido")
+    status = error.get("status")
+    if "free usage limit" in message.lower():
+        # o original manda assinar o plano pago
+        message = "limite gratuito do OpenCode atingido (free usage limit)"
+    if status is None and event.get("type") == "retry":
+        status = 503  # queda de rede: ele mesmo considera temporaria
+    if isinstance(status, int):
+        return APIHTTPError(status, message)
+    return RuntimeError(f"OpenCode: {message}")
+
+
+def _stop_on_retry(stdout: str) -> None:
+    """Encerra o OpenCode na primeira falha do servidor.
+
+    Ele repete sozinho, com esperas crescentes. A analise ja alterna modelos e volta aos
+    que falharam: esperar aqui so atrasaria a troca.
+    """
+    for event in _events(stdout):
+        if event.get("type") == "retry":
+            raise _event_error(event)
+
+
+def parse_answer(stdout: str) -> str:
+    """Junta o texto dos eventos de `run --format json`; erro do modelo vira excecao."""
+    texts: list[str] = []
+    for event in _events(stdout):
         if event.get("type") == "text":
             texts.append(str((event.get("part") or {}).get("text") or ""))
         elif event.get("type") == "error":
-            error = event.get("error") or {}
-            data = error.get("data") or {}
-            message = str(data.get("message") or error.get("name") or "erro desconhecido")
-            status = data.get("statusCode")
-            if status == 429:
-                raise _error_from(message)
-            if isinstance(status, int):
-                raise APIHTTPError(status, message)
-            raise RuntimeError(f"OpenCode: {message}")
+            raise _event_error(event)
     return "".join(texts).strip()
 
 
@@ -329,32 +331,25 @@ class OpenCodeProvider(BaseAIProvider):
     ) -> str:
         """Uma pergunta avulsa; devolve o texto da resposta."""
         cmd = [
-            _require_executable(), "run", "--format", "json", "--pure",
-            "--print-logs", "--log-level", "ERROR",
-            "--agent", _AGENT, "--model", f"opencode/{model}",
+            _require_executable(), "run", "--format", "json", "--model", f"opencode/{model}",
             # sem titulo pronto ele gasta outra chamada so para criar um
             "--title", "Cani Cortes",
+            # senao ele abre um servico que continua rodando depois
+            "--standalone",
         ]  # fmt: skip
-        effort = (reasoning_effort or "").strip().lower()
-        applied = ""
-        if effort:
-            variant = "none" if effort == "off" else effort
-            applied = "ignorado"
-            if variant in free_models().get(model, ()):
-                cmd += ["--variant", variant]
-                applied = effort
         if info is not None:
-            info["reasoning_applied"] = applied
+            # os modelos gratuitos nao oferecem niveis de raciocinio
+            info["reasoning_applied"] = "ignorado" if (reasoning_effort or "").strip() else ""
 
-        with _slot(cancel_event), _disposable_folder(system_prompt) as folder:
+        with _slot(cancel_event), _disposable_folder() as folder:
             done = run_cli(
                 cmd,
                 folder=folder,
                 env=_environment(folder),
-                stdin_text=text,
+                stdin_text=f"{system_prompt}\n\n{_NO_TOOLS}{text}",
                 timeout=timeout,
                 cancel_event=cancel_event,
-                check_stderr=_RetryGuard(),
+                check_output=_stop_on_retry,
             )
         answer = parse_answer(done.stdout)
         if not answer:
@@ -394,12 +389,19 @@ def check_opencode() -> tuple[str, tuple[str, ...]]:
     """Testa de ponta a ponta com um pedido minimo. ValueError com texto para o usuario."""
     if find_executable() is None:
         raise ValueError("o programa não foi encontrado neste computador.")
+    try:
+        _require_executable()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(str(exc)) from exc
     models = ordered_models(free_models(refresh=True))
     if not models:
         raise ValueError("ele não listou nenhum modelo gratuito.")
     provider = OpenCodeProvider()
-    try:
-        provider.ask(models[0], "Responda somente: ok", "ok?", timeout=TEST_TIMEOUT_S)
-    except Exception as exc:  # noqa: BLE001
-        raise ValueError(f"{models[0]} não respondeu ({exc}).") from exc
-    return provider.provider_name, models
+    failures = []
+    for model in automatic_models(models):
+        try:
+            provider.ask(model, "Responda somente: ok", "ok?", timeout=TEST_TIMEOUT_S)
+            return provider.provider_name, models
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{model} não respondeu ({exc})")
+    raise ValueError("; ".join(failures) + ".")

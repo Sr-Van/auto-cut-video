@@ -18,20 +18,19 @@ from core.providers import APIHTTPError, KeyTarget, factory
 from core.providers import opencode_provider as oc
 from core.transcriber import Segment
 
-# Imita o opencode 1.19: `models --verbose` e os eventos de `run --format json`.
+# Imita o opencode 2.6: versao, `models` e os eventos de `run --format json`.
 FAKE = r'''
 import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 home = Path(__file__).parent
+if args[0] == "--version":
+    old = (home / "versao1.txt").exists()
+    print("1.19.6" if old else "opencode v2.6.7")
+    sys.exit(0)
+assert "--standalone" in args  # senao um servico continuaria aberto
 if args[0] == "models":
-    def show(name, cost, variants=()):
-        print("opencode/" + name)
-        print(json.dumps({"id": name, "cost": cost, "variants": {v: {} for v in variants}}, indent=2))
-    show("big-pickle", {"input": 0, "output": 0})
-    show("caro", {"input": 3, "output": 15})
-    show("sem-custo-informado", {})
-    show("deepseek-v4.1-flash-free", {"input": 0, "output": 0}, ("low", "high"))
+    print("opencode/big-pickle\nopencode/caro\nopencode/deepseek-v4.1-flash-free")
     sys.exit(0)
 model = args[args.index("--model") + 1].split("/", 1)[1]
 config = Path(os.environ["XDG_CONFIG_HOME"]) / "opencode" / "opencode.json"
@@ -44,20 +43,20 @@ with (home / "chamadas.jsonl").open("a", encoding="utf-8") as f:
 mode = (home / "modo.txt").read_text() if (home / "modo.txt").exists() else "ok"
 def event(kind, **extra):
     print(json.dumps({"type": kind, **extra}), flush=True)
-def stream_error(message):
-    print(f'level=ERROR message="stream error" agent=cortes error.error="{message}"', file=sys.stderr, flush=True)
 if mode == "trava":
     time.sleep(60)
 if mode == "limite":
-    stream_error("AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai/go?utm=x)")
-    time.sleep(60)
+    message = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go"
+    event("error", error={"type": "provider.free-limit", "message": message, "status": 429})
+    sys.exit(1)
 if mode == "instavel":
-    stream_error("AI_APICallError: erro 500")
+    event("retry", attempt=2, error={"type": "provider.internal", "message": "boom", "status": 500})
+    time.sleep(60)
+if mode == "sem rede":
+    event("retry", attempt=2, error={"type": "provider.transport", "message": "caiu"})
     time.sleep(60)
 if mode == "negado":
-    stream_error("AI_APICallError: chave ruim")
-    time.sleep(0.3)
-    event("error", error={"name": "APIError", "data": {"message": "chave ruim", "statusCode": 401}})
+    event("error", error={"type": "provider.auth", "message": "chave ruim", "status": 401})
     sys.exit(1)
 if mode == "vazio":
     sys.exit(0)
@@ -120,34 +119,47 @@ class TestOpenCodeProvider(OpenCodeCase):
         )
         self.assertEqual(data["clips"][0]["title"], "Ação")
         call = self.calls()[0]
-        self.assertEqual(call["stdin"], texto)
-        self.assertEqual(call["config"]["permission"], {"*": "deny"})
-        agent = call["config"]["agent"]["cortes"]
-        self.assertEqual(agent["prompt"], "REGRAS çã FORMATO")
-        self.assertEqual(agent["permission"], {"*": "deny"})
-        self.assertEqual(call["config"]["enabled_providers"], ["opencode"])
+        self.assertTrue(call["stdin"].startswith("REGRAS çã FORMATO\n"))
+        self.assertTrue(call["stdin"].endswith(texto))
+        # o `run` recusa sozinho o que pede permissao; agente proprio perde os gratuitos
+        rule = {"action": "*", "resource": "*", "effect": "ask"}
+        self.assertEqual(call["config"]["permissions"], [rule])
+        self.assertNotIn("agents", call["config"])
+        self.assertNotIn("--agent", call["args"])
+        self.assertNotIn("--auto", call["args"])
+        allowed = [p["resource"] for p in call["config"]["policies"] if p["effect"] == "allow"]
+        self.assertEqual(allowed, ["opencode"])
         self.assertEqual(call["cwd"], [])  # nenhum arquivo do usuario por perto
         self.assertNotIn("OPENCODE_API_KEY", call["env"])
         self.assertEqual(list(self.temp.iterdir()), [])  # a transcricao nao fica no disco
 
-    def test_esforco_so_vai_quando_o_modelo_aceita(self):
-        info = {}
-        self.analyze(reasoning_effort="high", info=info)
-        self.assertEqual(info["reasoning_applied"], "high")
-        self.assertIn("--variant", self.calls()[-1]["args"])
-        self.analyze(reasoning_effort="medium", info=info)
-        self.assertEqual(info["reasoning_applied"], "ignorado")
-        self.assertNotIn("--variant", self.calls()[-1]["args"])
+    def test_versao_1_pede_para_atualizar(self):
+        (self.dir / "versao1.txt").write_text("")
+        with self.assertRaisesRegex(RuntimeError, "@opencode/cli"):
+            self.analyze()
+        with self.assertRaisesRegex(ValueError, "@opencode/cli"):
+            oc.check_opencode()
+        self.assertEqual(self.provider.fetch_models(), ())
+        self.assertEqual(self.calls(), [])
+
+    def test_versao_1_do_npm_e_reconhecida_sem_abrir(self):
+        exe = self.dir / "opencode-ai" / "bin" / "opencode.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        self.assertTrue(oc.is_ready())
+        with patch.dict(os.environ, {oc.EXECUTABLE_ENV: str(exe)}):
+            self.assertTrue(oc.is_outdated())
+            self.assertEqual(factory.add_local_target([], ProcessingOptions()), [])
 
     def test_limite_interrompe_as_repeticoes_internas(self):
-        for mode, status in (("limite", 429), ("instavel", 503)):
+        for mode, status in (("limite", 429), ("instavel", 500), ("sem rede", 503)):
             with self.subTest(mode):
                 self.mode(mode)
                 start = time.monotonic()
                 with self.assertRaises(APIHTTPError) as ctx:
                     self.analyze()
                 self.assertEqual(ctx.exception.status_code, status)
-                self.assertNotIn("http", str(ctx.exception).split(":", 1)[1])
+                self.assertNotIn("OpenCode Go", str(ctx.exception))
                 self.assertLess(time.monotonic() - start, 15)
 
     def test_erro_do_modelo_guarda_o_codigo_http(self):
@@ -181,6 +193,10 @@ class TestOpenCodeProvider(OpenCodeCase):
         self.assertEqual(oc._behind_npm_shim(shim), shim)
         real.write_text("")
         self.assertEqual(oc._behind_npm_shim(shim), real)
+        v2 = shim.parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
+        v2.parent.mkdir(parents=True)
+        v2.write_text("")
+        self.assertEqual(oc._behind_npm_shim(shim), v2)
 
     def test_pasta_antiga_de_um_app_encerrado_e_apagada(self):
         old, recent = self.temp / "opencode-velha", self.temp / "opencode-nova"
@@ -302,6 +318,10 @@ class TestOpenCodeNaTela(OpenCodeCase):
             dialog = self.dialog()
             self.assertFalse(dialog.opencode_install_btn.isHidden())
             self.assertEqual(dialog.opencode_test_btn.text(), "Verificar")
+        with patch.object(oc, "is_outdated", lambda: True):
+            dialog._sync_opencode()
+            self.assertFalse(dialog.opencode_install_btn.isHidden())
+            self.assertIn("@opencode/cli", dialog.opencode_status.text())
         dialog._sync_opencode()
         self.assertTrue(dialog.opencode_install_btn.isHidden())
         self.assertEqual(dialog.opencode_test_btn.text(), "Testar")
