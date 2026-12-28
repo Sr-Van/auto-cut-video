@@ -1,6 +1,7 @@
 """Ajustes de cortes, contas de IA, chaves de API e opções avançadas."""
 
-from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtCore import Qt, QThreadPool, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -13,8 +14,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.providers import opencode_provider
 from gui.ai_model_picker import AIModelPicker
-from gui.settings.api_key_test import _KeyTestJob
+from gui.settings.api_key_test import _KeyTestJob, _OpenCodeTestJob
 from gui.settings.common import _field_box
 from gui.widgets import label, separator, Switch
 
@@ -163,8 +165,51 @@ class AiPageMixin:
         self.api_key_status = label("", "Muted", wrap=True)
         layout.addWidget(self.api_key_status)
         self._refresh_api_keys_list()
+
+        layout.addWidget(separator())
+        layout.addWidget(label("OpenCode · gratuito, sem chave", "SectionTitle"))
+        self._build_opencode_box(layout)
         layout.addStretch(1)
         return pane
+
+    def _build_opencode_box(self, layout) -> None:
+        self._opencode_job = None
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.opencode_enabled = Switch("Usar o OpenCode instalado neste computador")
+        self.opencode_enabled.setToolTip(
+            "Entra quando as chaves falham, ou sozinho se não houver chave. "
+            "Para ele vir primeiro, escolha um modelo dele acima."
+        )
+        self.opencode_enabled.toggled.connect(self._on_opencode_toggled)
+        row.addWidget(self.opencode_enabled)
+        row.addStretch(1)
+
+        self.opencode_install_btn = QPushButton("Como instalar")
+        self.opencode_install_btn.setProperty("variant", "secondary")
+        self.opencode_install_btn.setCursor(Qt.PointingHandCursor)
+        self.opencode_install_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(opencode_provider.INSTALL_URL))
+        )
+        row.addWidget(self.opencode_install_btn)
+
+        self.opencode_test_btn = QPushButton("Testar")
+        self.opencode_test_btn.setProperty("variant", "ghost")
+        self.opencode_test_btn.setCursor(Qt.PointingHandCursor)
+        self.opencode_test_btn.clicked.connect(self._on_test_opencode)
+        row.addWidget(self.opencode_test_btn)
+        layout.addLayout(row)
+
+        self.opencode_status = label("", "Muted", wrap=True)
+        layout.addWidget(self.opencode_status)
+        layout.addWidget(
+            label(
+                "O programa roda aqui, mas a transcrição é enviada aos servidores do OpenCode. "
+                "Alguns modelos gratuitos podem usar esse texto para treino.",
+                "Note",
+                wrap=True,
+            )
+        )
 
     def _build_advanced_tab(self) -> QWidget:
         pane, layout = self._page(
@@ -227,6 +272,55 @@ class AiPageMixin:
         layout.addStretch(1)
         return pane
 
+    def _sync_opencode(self) -> None:
+        """Reflete se o OpenCode esta instalado e ligado, sem abrir o programa."""
+        installed = opencode_provider.find_executable() is not None
+        enabled = self.opencode_enabled.isChecked()
+        self.opencode_install_btn.setVisible(not installed)
+        if self._opencode_job is None:
+            self.opencode_test_btn.setEnabled(True)
+            self.opencode_test_btn.setText("Testar" if installed else "Verificar")
+            if not installed:
+                text = "Não encontrado. Depois de instalar, clique em Verificar."
+            elif enabled:
+                text = (
+                    "Instalado. Entra depois das chaves de API, ou sozinho sem elas, "
+                    "e só com modelos gratuitos."
+                )
+            else:
+                text = "Instalado, mas desligado."
+            self.opencode_status.setText(text)
+        self.ai_model.set_local(installed and enabled)
+
+    def _on_opencode_toggled(self, _checked: bool) -> None:
+        self._sync_opencode()
+        self._refresh_preview()
+        self.api_keys_changed.emit()
+
+    def _on_test_opencode(self) -> None:
+        if opencode_provider.find_executable() is None:
+            self._sync_opencode()
+            self.opencode_status.setText(
+                "Ainda não encontrado. Se acabou de instalar, reinicie o Cani Cortes."
+            )
+            return
+        self.opencode_test_btn.setEnabled(False)
+        self.opencode_status.setText("Testando com um pedido curto (pode levar um minuto)...")
+        self._opencode_job = _OpenCodeTestJob()
+        self._opencode_job.signals.done.connect(self._on_opencode_tested)
+        QThreadPool.globalInstance().start(self._opencode_job)
+
+    def _on_opencode_tested(self, result) -> None:
+        self._opencode_job = None
+        ok, _name, payload = result
+        self._sync_opencode()
+        self.api_keys_changed.emit()
+        self.opencode_status.setText(
+            f"Funcionando: {len(payload)} modelo(s) gratuito(s) disponível(is)."
+            if ok
+            else f"O teste falhou: {payload}"
+        )
+
     def _refresh_api_keys_list(self) -> None:
         from core import config as core_config
 
@@ -236,7 +330,9 @@ class AiPageMixin:
         has_keys = bool(core_config.API_KEYS)
         self.remove_api_key_btn.setEnabled(has_keys)
         if not has_keys:
-            self.api_key_status.setText("Nenhuma chave configurada. Adicione uma acima para usar a IA.")
+            self.api_key_status.setText(
+                "Nenhuma chave configurada. Adicione uma acima ou use o OpenCode abaixo."
+            )
 
     def _on_add_api_key(self) -> None:
         from core import config as core_config

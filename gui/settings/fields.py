@@ -128,6 +128,8 @@ class OptionFieldsMixin:
             self.max_workers.setValue(options.max_workers)
 
             self.ai_model.set_value(options.ai_model)
+            self.opencode_enabled.setChecked(options.opencode_enabled)
+            self._sync_opencode()
             e_idx = self.ai_reasoning_effort.findData(options.ai_reasoning_effort)
             self.ai_reasoning_effort.setCurrentIndex(max(0, e_idx))
             w_model = (options.whisper_model or "turbo").strip()
@@ -233,6 +235,7 @@ class OptionFieldsMixin:
         options.padding_s = self.padding_s.value()
         options.max_workers = self.max_workers.value()
         options.ai_model = self.ai_model.value()
+        options.opencode_enabled = self.opencode_enabled.isChecked()
         options.ai_reasoning_effort = self.ai_reasoning_effort.currentData() or ""
         options.whisper_model = (
             self.whisper_model.currentData()

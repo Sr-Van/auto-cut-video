@@ -154,6 +154,8 @@ class BaseAIProvider(ABC):
     default_models: tuple[str, ...] = ()
     # False: o provedor so aceita response_format json_object (a analise nem tenta json_schema)
     supports_json_schema: bool = True
+    # True: programa instalado na maquina, sem chave; `analyze_transcript` aceita `cancel_event`
+    is_local_cli: bool = False
 
     def build_headers(self, api_key: str) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}

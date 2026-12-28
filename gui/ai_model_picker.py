@@ -2,7 +2,7 @@
 
 Mostra na hora os modelos do catalogo de cada provedor das chaves do .env e,
 em segundo plano, consulta `/models` de cada provedor para listar o que a
-chave realmente enxerga. O valor e "provedor:modelo" ("" = automatico).
+chave realmente enxerga. Com `set_local(True)`, inclui os do OpenCode instalado. O valor e "provedor:modelo" ("" = automatico).
 """
 
 from __future__ import annotations
@@ -22,14 +22,15 @@ class _Signals(QObject):
 
 
 class _FetchJob(QRunnable):
-    def __init__(self, keys: list[str]):
+    def __init__(self, keys: list[str], local: bool = False):
         super().__init__()
         self.keys = list(keys)
+        self.local = local
         self.signals = _Signals()
 
     def run(self):  # noqa: D401 - roda no pool
         try:
-            groups = list_available_models(self.keys, live=True)
+            groups = list_available_models(self.keys, live=True, local=self.local)
         except Exception:
             groups = None
         self.signals.done.emit(groups)
@@ -44,6 +45,8 @@ class AIModelPicker(QWidget):
         self._value = ""
         self._pool = QThreadPool(self)
         self._job: _FetchJob | None = None
+        self._local = False
+        self._stale = False  # as fontes mudaram com uma consulta em andamento
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -61,13 +64,7 @@ class AIModelPicker(QWidget):
         self.refresh_btn.clicked.connect(self.refresh)
         layout.addWidget(self.refresh_btn)
 
-        self._populate(list_available_models(self._keys, live=False))
-        if self._keys:
-            self.refresh()
-        else:
-            self.combo.setEnabled(False)
-            self.refresh_btn.setEnabled(False)
-            self.combo.setToolTip("Nenhuma API key no .env")
+        self._reload()
 
     # --- valor -----------------------------------------------------------
     def value(self) -> str:
@@ -82,20 +79,30 @@ class AIModelPicker(QWidget):
         from core import config as core_config
 
         self._keys = list(core_config.API_KEYS if keys is None else keys)
-        has_keys = bool(self._keys)
-        self.combo.setEnabled(has_keys)
-        self.refresh_btn.setEnabled(has_keys)
-        self.combo.setToolTip("" if has_keys else "Nenhuma API key configurada")
-        self._populate(list_available_models(self._keys, live=False))
-        if has_keys:
+        self._reload()
+
+    def set_local(self, enabled: bool) -> None:
+        """Inclui (ou tira) os modelos do OpenCode instalado."""
+        if enabled != self._local:
+            self._local = enabled
+            self._reload()
+
+    def _reload(self) -> None:
+        has_source = bool(self._keys) or self._local
+        self.combo.setEnabled(has_source)
+        self.refresh_btn.setEnabled(has_source)
+        self.combo.setToolTip("" if has_source else "Nenhuma chave de IA nem OpenCode")
+        self._populate(list_available_models(self._keys, live=False, local=self._local))
+        if has_source:
             self.refresh()
 
     def refresh(self) -> None:
         if self._job is not None:
+            self._stale = True
             return
         self.refresh_btn.setEnabled(False)
         self.refresh_btn.setText("…")
-        self._job = _FetchJob(self._keys)
+        self._job = _FetchJob(self._keys, self._local)
         self._job.signals.done.connect(self._on_fetched)
         self._pool.start(self._job)
 
@@ -103,6 +110,10 @@ class AIModelPicker(QWidget):
         self._job = None
         self.refresh_btn.setEnabled(True)
         self.refresh_btn.setText("↻")
+        if self._stale:  # esta resposta e das fontes antigas
+            self._stale = False
+            self._reload()
+            return
         if groups:
             self._populate(groups)
 

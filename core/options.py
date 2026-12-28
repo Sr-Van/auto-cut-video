@@ -165,6 +165,8 @@ class ProcessingOptions:
     ai_model: str = ""
     # Esforco de raciocinio: "" = padrao do provedor, ou off/low/medium/high.
     ai_reasoning_effort: str = cfg.AI_REASONING_EFFORT
+    # Usa o OpenCode instalado no computador: reserva das chaves, ou sozinho sem elas.
+    opencode_enabled: bool = True
     # Versao das preferencias salvas (ver _migrate_saved).
     settings_version: int = SETTINGS_VERSION
 

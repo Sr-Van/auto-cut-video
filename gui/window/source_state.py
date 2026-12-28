@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtGui import QIcon, QImage
 from PySide6.QtWidgets import QFileDialog
 
+from core.providers import opencode_provider
 from gui import theme
 from gui.thumbnails import poster_pixmap
 from gui.window.common import link_state, normalize_link, VIDEO_EXTS, VIDEO_FILTER
@@ -91,6 +92,9 @@ class SourceStateMixin:
             return [], []
         return keys, providers
 
+    def _opencode_ready(self) -> bool:
+        return self.options.opencode_enabled and opencode_provider.find_executable() is not None
+
     def _environment_issues(self) -> list[str]:
         issues = []
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -98,15 +102,17 @@ class SourceStateMixin:
                 "FFmpeg/ffprobe não encontrados no PATH. Instale o FFmpeg e reinicie o app."
             )
         keys, _providers = self._configured_keys()
-        if not keys:
+        if not keys and not self._opencode_ready():
             issues.append(
-                "Nenhuma chave de IA configurada. Adicione uma em Ajustes → Contas e IA."
+                "Nenhuma chave de IA configurada. Adicione uma, ou instale o OpenCode "
+                "(gratuito), em Ajustes → Contas e IA."
             )
         return issues
 
     def _refresh_env_status(self):
         ff_ok = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
         keys, providers = self._configured_keys()
+        opencode = self._opencode_ready()
         ok, bad = theme.SUCCESS, theme.DANGER
         ff = (
             f'<span style="color:{ok}">✓ FFmpeg</span>'
@@ -118,6 +124,10 @@ class SourceStateMixin:
                 f'<span style="color:{ok}">✓ {len(keys)} chave(s) de IA</span>'
                 f" ({', '.join(providers)})"
             )
+            if opencode:
+                ia += " + OpenCode"
+        elif opencode:
+            ia = f'<span style="color:{ok}">✓ OpenCode</span> (gratuito, sem chave)'
         else:
             ia = f'<span style="color:{bad}">✕ Sem chave de IA — adicione em Ajustes → Contas e IA</span>'
         self.env_status_label.setText(f"{ff} &nbsp;·&nbsp; {ia}")

@@ -11,15 +11,18 @@ from core.providers.base import (
     status_code_from_exc,
 )
 from core.providers.factory import (
+    add_local_target,
     check_api_key,
     detect_provider_and_key,
     get_provider,
     list_available_models,
+    local_target,
     resolve_targets,
 )
 from core.providers.gemini_provider import GeminiProvider
 from core.providers.groq_provider import GroqProvider
 from core.providers.ollama_provider import OllamaProvider
+from core.providers.opencode_provider import OpenCodeProvider, check_opencode
 from core.providers.openai_provider import (
     CerebrasProvider,
     DeepSeekProvider,
@@ -41,8 +44,11 @@ __all__ = [
     "MistralProvider",
     "OllamaProvider",
     "OpenAIProvider",
+    "OpenCodeProvider",
     "OpenRouterProvider",
+    "add_local_target",
     "check_api_key",
+    "check_opencode",
     "detect_provider_and_key",
     "extract_json",
     "get_http_client",
@@ -51,6 +57,7 @@ __all__ = [
     "is_reasoning_unsupported",
     "is_schema_unsupported",
     "list_available_models",
+    "local_target",
     "reset_openrouter_cache",
     "resolve_targets",
     "status_code_from_exc",

@@ -11,6 +11,7 @@ from core.providers.base import BaseAIProvider, KeyTarget, get_http_client
 from core.providers.gemini_provider import GeminiProvider
 from core.providers.groq_provider import GroqProvider
 from core.providers.ollama_provider import OllamaProvider
+from core.providers import opencode_provider
 from core.providers.openai_provider import (
     CerebrasProvider,
     DeepSeekProvider,
@@ -32,6 +33,7 @@ _PROVIDER_INSTANCES: dict[str, BaseAIProvider] = {
     "deepseek": DeepSeekProvider(),
     "openai": OpenAIProvider(),
     "ollama": OllamaProvider(),
+    "opencode": opencode_provider.OpenCodeProvider(),
 }
 
 
@@ -79,11 +81,13 @@ def list_available_models(
     *,
     client: httpx.Client | None = None,
     live: bool = True,
+    local: bool = False,
 ) -> list[tuple[str, str, tuple[str, ...]]]:
     """Agrupa os modelos disponiveis por provedor das chaves configuradas.
 
     Retorna [(provider_id, nome, modelos)]. Recomendados do catalogo primeiro,
-    depois os que a API devolveu ao vivo (quando `live`).
+    depois os que a API devolveu ao vivo (quando `live`). `local` inclui o OpenCode,
+    se estiver instalado.
     """
     seen: dict[str, tuple[str, str, str]] = {}
     for raw in raw_keys:
@@ -114,7 +118,45 @@ def list_available_models(
             live_set = set(fetched)
             recommended = [m for m in recommended if m in live_set] or recommended
         result.append((provider_id, name, tuple(recommended + extras)))
+    if local and opencode_provider.find_executable() is not None:
+        provider_obj = get_provider("opencode")
+        models = (provider_obj.fetch_models() if live else ()) or provider_obj.default_models
+        result.append((provider_obj.provider_id, provider_obj.provider_name, models))
     return result
+
+
+def local_target(options: ProcessingOptions | None = None) -> KeyTarget | None:
+    """OpenCode como alvo da analise, se estiver ligado em Ajustes e instalado."""
+    if not getattr(options, "opencode_enabled", True):
+        return None
+    if opencode_provider.find_executable() is None:
+        return None
+    provider_obj = get_provider("opencode")
+    found = provider_obj.fetch_models()
+    models = found or provider_obj.default_models
+    preferred = _preferred_model(options, provider_obj.provider_id)
+    # um modelo que deixou de ser gratuito some da lista e nao pode ser usado
+    if preferred and (preferred in found or not found):
+        models = (preferred,) + tuple(m for m in models if m != preferred)
+    return KeyTarget(
+        provider=provider_obj.provider_id,
+        provider_name=provider_obj.provider_name,
+        api_key="",
+        base_url="",
+        models=models[: opencode_provider.AUTO_MAX_MODELS],
+    )
+
+
+def add_local_target(
+    targets: list[KeyTarget], options: ProcessingOptions | None = None
+) -> list[KeyTarget]:
+    """Poe o OpenCode depois das chaves, ou antes se o modelo escolhido for dele."""
+    local = local_target(options)
+    if local is None:
+        return targets
+    if _preferred_model(options, local.provider):
+        return [local, *targets]
+    return [*targets, local]
 
 
 def check_api_key(

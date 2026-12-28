@@ -28,6 +28,7 @@ from core.exceptions import (
 from core.providers import (
     APIHTTPError,
     KeyTarget,
+    add_local_target,
     extract_json,
     get_http_client,
     get_openrouter_models,
@@ -549,6 +550,16 @@ def _key_label(key: str) -> str:
     return f"...{key[-4:]}" if len(key) > 4 else "(chave)"
 
 
+def _is_local(target: KeyTarget) -> bool:
+    return get_provider(target.provider).is_local_cli
+
+
+def _target_label(target: KeyTarget) -> str:
+    if _is_local(target):
+        return target.provider_name
+    return f"chave {_key_label(target.api_key)} ({target.provider_name})"
+
+
 _HTTP_CLIENT: httpx.Client | None = None
 
 
@@ -623,9 +634,11 @@ def _call_with_schema_fallback(
     transcript_block: str,
     reasoning_effort: str = "",
     info: dict | None = None,
+    cancel_event: Event | None = None,
 ) -> dict:
     """Delega a chamada e o fallback de schema ao provedor obtido via factory."""
     provider = get_provider(target.provider)
+    extra = {"cancel_event": cancel_event} if provider.is_local_cli else {}
     return provider.analyze_transcript(
         target.api_key,
         model,
@@ -638,6 +651,7 @@ def _call_with_schema_fallback(
         client=_get_http_client(),
         reasoning_effort=reasoning_effort,
         info=info,
+        **extra,
     )
 
 
@@ -674,9 +688,12 @@ def analyze(
         if k and k.strip()
     ]
     targets = _resolve_targets(raw_keys, options=options)
+    if api_keys is None:
+        targets = add_local_target(targets, options)
     if not targets:
         raise RuntimeError(
-            "Nenhuma API key configurada. Defina API_KEY, API_KEYS ou API_KEY_1 no .env."
+            "Nenhuma API key configurada nem OpenCode instalado. "
+            "Adicione uma chave em Ajustes ou instale o OpenCode."
         )
 
     reasoning_effort = str(getattr(options, "ai_reasoning_effort", "") or "")
@@ -843,12 +860,14 @@ def _analyze_single_block(
     # Intercala chaves e modelos em rodadas:
     # Rodada 0: (Chave 1, Modelo 1), (Chave 2, Modelo 1), ...
     # Rodada 1: (Chave 1, Modelo 2), (Chave 2, Modelo 2), ...
-    max_model_depth = max(len(t.models) for t in targets)
+    # Um CLI local que nao e o primeiro da fila so entra depois de todas as chaves.
+    reserve = [t for t in targets if _is_local(t) and not _is_local(targets[0])]
     schedule: list[tuple[KeyTarget, str]] = []
-    for m_idx in range(max_model_depth):
-        for target in targets:
-            if m_idx < len(target.models):
-                schedule.append((target, target.models[m_idx]))
+    for group in ([t for t in targets if t not in reserve], reserve):
+        for m_idx in range(max((len(t.models) for t in group), default=0)):
+            for target in group:
+                if m_idx < len(target.models):
+                    schedule.append((target, target.models[m_idx]))
 
     dead_models: set[tuple[str, str]] = set()
     overloaded_models: set[tuple[str, str]] = set()
@@ -905,7 +924,17 @@ def _analyze_single_block(
             t_call = time.perf_counter()
             call_seconds: float | None = None
             try:
-                if reasoning_effort:
+                if _is_local(target):
+                    data = _call_with_schema_fallback(
+                        target,
+                        model,
+                        system_prompt,
+                        block,
+                        reasoning_effort=reasoning_effort,
+                        info=call_info,
+                        cancel_event=cancel_event,
+                    )
+                elif reasoning_effort:
                     data = _call_with_schema_fallback(
                         target,
                         model,
@@ -958,7 +987,7 @@ def _analyze_single_block(
                 if _is_auth_error(exc):
                     _emit_retry(
                         progress_callback,
-                        f"Chave {_key_label(target.api_key)} ({target.provider_name}) inválida; trocando...",
+                        f"Acesso recusado: {_target_label(target)}; trocando...",
                     )
                     state.drop(target.id)
                     continue
@@ -986,7 +1015,7 @@ def _analyze_single_block(
                     if _is_daily_or_billing_quota(exc):
                         _emit_retry(
                             progress_callback,
-                            f"Cota diária esgotada na chave {_key_label(target.api_key)} ({target.provider_name}); trocando de chave...",
+                            f"Cota diária esgotada: {_target_label(target)}; trocando...",
                         )
                         state.drop(target.id)
                     else:
@@ -994,7 +1023,7 @@ def _analyze_single_block(
                         state.cool_until(target.id, time.monotonic() + wait)
                         _emit_retry(
                             progress_callback,
-                            f"Limite por minuto em {_key_label(target.api_key)} ({target.provider_name}); alternando...",
+                            f"Limite por minuto: {_target_label(target)}; alternando...",
                         )
                     continue
 
@@ -1021,6 +1050,6 @@ def _analyze_single_block(
 
     detalhe = f" Último erro: {last_error}" if last_error else ""
     raise RuntimeError(
-        f"Todas as chaves ({len(targets)}) e modelos falharam ou esgotaram.{detalhe} "
+        f"Todos os provedores ({len(targets)}) e modelos falharam ou esgotaram.{detalhe} "
         "Adicione uma chave gratuita do OpenRouter (sk-or-...) ou Groq (gsk_...) no .env."
     )
