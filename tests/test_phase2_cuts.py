@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 from core import framing, video_ops
 from core.captions.models import CaptionWord
 from core.options import ProcessingOptions
+from core.transcriber import Segment, Word
 from gui.settings_dialog import SettingsDialog
 from utils.report import load_report, save_report
 
@@ -88,6 +89,52 @@ class TestPhase2Cuts(unittest.TestCase):
                 )
             m_trans2.assert_called_once()
             self.assertIsNotNone(m_render2.call_args.kwargs.get("ass_path"))
+
+    def _words_for(self, mode, segments):
+        """Palavras do clipe 10-20 s e se ele precisou ser retranscrito."""
+        redone = [CaptionWord(0.0, 0.5, "refeito")]
+        with patch("core.video_ops._transcribe_clip_words", return_value=redone) as m:
+            words = video_ops._clip_words(
+                "a.wav", 10.0, 20.0, Path("."), 1,
+                ProcessingOptions(caption_transcribe_mode=mode), segments,
+            )
+        return [w.text for w in words], m.called
+
+    @staticmethod
+    def _segments(*starts):
+        return [
+            Segment(s, s + 0.6, "x", words=[Word(s, s + 0.6, f"p{s:g}")]) for s in starts
+        ]
+
+    def test_auto_mode_reuses_words_of_the_full_pass(self):
+        full = self._segments(5, 10, 12, 14, 16, 18, 21)
+        self.assertEqual(
+            self._words_for("auto", full), (["p10", "p12", "p14", "p16", "p18"], False)
+        )
+        self.assertEqual(self._words_for("clip", full), (["refeito"], True))
+
+    def test_auto_mode_retranscribes_when_words_are_missing(self):
+        no_words = [Segment(10.0, 20.0, "sem palavras (CPU)")]
+        for segments in (
+            None,
+            no_words,
+            self._segments(14, 16, 18),  # comeco vazio
+            self._segments(10, 11, 16, 18),  # buraco no meio
+            self._segments(10, 12, 14),  # fim vazio
+        ):
+            self.assertEqual(self._words_for("auto", segments), (["refeito"], True))
+        # "full" nunca retranscreve sozinho
+        self.assertEqual(self._words_for("full", self._segments(10)), (["p10"], False))
+
+    def test_word_leftover_in_the_margin_is_not_captioned(self):
+        segs = [
+            Segment(9.0, 19.9, "x", words=[
+                Word(9.0, 10.1, "sobra"), Word(10.2, 10.8, "dentro"),
+                Word(19.8, 21.0, "proxima"),
+            ])
+        ]
+        words, _ = self._words_for("full", segs)
+        self.assertEqual(words, ["dentro"])
 
     def test_framing_cache_invalidates_when_has_words_differs(self):
         with tempfile.TemporaryDirectory() as tmp:

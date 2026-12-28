@@ -18,7 +18,8 @@ def words_in_window(
             text = (getattr(raw, "text", "") or "").strip()
             if not text:
                 continue
-            if raw.end <= window_start or raw.start >= window_end:
+            # a sobra de uma palavra vizinha na margem do corte nao vira legenda
+            if not window_start <= (raw.start + raw.end) / 2 < window_end:
                 continue
             start = max(0.0, raw.start - window_start)
             end = max(0.0, min(raw.end, window_end) - window_start)

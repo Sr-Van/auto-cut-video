@@ -1,7 +1,6 @@
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 from collections.abc import Callable
@@ -202,6 +201,21 @@ def _transcribe_clip_words(
     return words
 
 
+# Trecho sem nenhuma palavra a partir do qual a transcricao geral fica sob suspeita: em
+# falas sobrepostas o lote pode perder palavras, e o modo sequencial recupera.
+WORDLESS_GAP_S = 3.0
+
+
+def _has_wordless_gap(words, duration: float) -> bool:
+    """Ha um buraco longo sem palavras no clipe (inclusive no comeco ou no fim)?"""
+    cursor = 0.0
+    for word in words:
+        if word.start - cursor > WORDLESS_GAP_S:
+            return True
+        cursor = max(cursor, word.end)
+    return duration - cursor > WORDLESS_GAP_S
+
+
 def _clip_words(
     video_path: str,
     cut_start: float,
@@ -214,7 +228,14 @@ def _clip_words(
     *,
     source_hash: str | None = None,
 ):
-    if options.caption_transcribe_mode == "clip":
+    mode = options.caption_transcribe_mode
+    if mode != "clip" and segments:
+        words = captions.words_in_window(segments, cut_start, cut_end)
+        if mode == "full" or (
+            words and not _has_wordless_gap(words, cut_end - cut_start)
+        ):
+            return words
+    if mode != "full":
         return _transcribe_clip_words(
             video_path,
             cut_start,
@@ -225,8 +246,6 @@ def _clip_words(
             cancel_event=cancel_event,
             source_hash=source_hash,
         )
-    if segments:
-        return captions.words_in_window(segments, cut_start, cut_end)
     return []
 
 
@@ -280,7 +299,7 @@ def _process_vertical(
         if need_words
         else []
     )
-    if not words and layout.dynamic and options.caption_transcribe_mode != "clip":
+    if not words and layout.dynamic and options.caption_transcribe_mode == "full":
         words = _transcribe_clip_words(
             words_media,
             cut_start,
@@ -430,7 +449,7 @@ def cut_all(
         vertical = (
             options.vertical_enabled
             or options.captions_enabled
-            or options.layout_id != layouts.DEFAULT_LAYOUT_ID
+            or options.layout_id not in (layouts.DEFAULT_LAYOUT_ID, "center")
             or bool(options.aux_audio_path)
         )
 

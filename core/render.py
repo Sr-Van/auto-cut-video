@@ -18,7 +18,12 @@ from functools import lru_cache
 from threading import Event
 
 from core.captions.fonts import find_font_path
-from core.exceptions import check_cancelled, run_cmd, run_interruptible_cmd
+from core.exceptions import (
+    ProcessStalledError,
+    check_cancelled,
+    run_cmd,
+    run_interruptible_cmd,
+)
 from core.options import ProcessingOptions
 
 logger = logging.getLogger(__name__)
@@ -607,16 +612,21 @@ def _dynamic_focus_slot(src: str, out: str, w: int, h: int, plan,
         cur = (x, y, rw, rh)
         if cur == last:
             continue
-        lines.append(f"{t:.4f} {name} w {rw}, {name} h {rh}, {name} x {x}, {name} y {y};")
+        # um pouco antes do quadro: arredondado para cima, o comando so valeria no seguinte
+        at = max(0.0, t - 0.25 / max(1.0, fps))
+        lines.append(f"{at:.4f} {name} w {rw}, {name} h {rh}, {name} x {x}, {name} y {y};")
         last = cur
     cmd_file = f"zoom_{out}.cmd"
     with open(os.path.join(work_dir, cmd_file), "w", encoding="utf-8") as fh:
         fh.write(chr(10).join(lines))
     pre, src = _restore_live(src, out, plan, src_w, src_h)
     t0, x0, y0, rw0, rh0 = rects[0]
+    # O `null` nao e enfeite: ao receber o comando, o `crop` troca o tamanho do
+    # proprio link de saida, e um `scale` ligado direto nele nao percebe a mudanca e
+    # trava (FFmpeg 6.1). Com um filtro no meio, o `scale` se reconfigura.
     return (
         f"{pre}[{src}]sendcmd=f={cmd_file},"
-        f"{name}=w={rw0}:h={rh0}:x={x0}:y={y0}:exact=1,"
+        f"{name}=w={rw0}:h={rh0}:x={x0}:y={y0}:exact=1,null,"
         f"scale={w}:{h},setsar=1,format=yuv420p[{out}]"
     )
 
@@ -765,6 +775,51 @@ def _copy_caption_assets(ass_path: str, options: ProcessingOptions, work: str) -
     return base
 
 
+# Sem avancar por este tempo, o FFmpeg travou (o mais lento ainda avanca).
+RENDER_STALL_S = 120.0
+_PROGRESS_FILE = "progresso.txt"
+
+
+def _read_progress(path: str) -> tuple[str, ...]:
+    """Ultimo estado que o FFmpeg gravou via `-progress` (vazio = ainda nada)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return ()
+    last = {}
+    for line in lines:
+        key, _sep, value = line.partition("=")
+        if key in ("frame", "out_time_us", "total_size"):
+            last[key] = value
+    return tuple(last.values())
+
+
+def _run_ffmpeg_render(
+    cmd: list[str], *, work: str, out_path: str, cancel_event: Event | None
+) -> subprocess.CompletedProcess:
+    """Roda o render; um travamento vira falha comum, sujeita ao mesmo fallback."""
+    progress = os.path.join(work, _PROGRESS_FILE)
+    if os.path.exists(progress):
+        os.remove(progress)
+    try:
+        return run_interruptible_cmd(
+            cmd,
+            cancel_event=cancel_event,
+            cwd=work,
+            cleanup_path=out_path,
+            progress_probe=lambda: _read_progress(progress),
+            stall_timeout=RENDER_STALL_S,
+        )
+    except ProcessStalledError as exc:
+        logger.warning("FFmpeg travou no render: %s", exc)
+        try:
+            os.remove(out_path)  # arquivo pela metade
+        except OSError:
+            pass
+        return subprocess.CompletedProcess(cmd, 1, "", f"FFmpeg travou: {exc}")
+
+
 def render_clip(
     video_path: str,
     start_s: float,
@@ -860,6 +915,7 @@ def render_clip(
         def _build_cmd(enc: str) -> list[str]:
             return [
                 ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                "-nostats", "-progress", _PROGRESS_FILE,
                 *inputs,
                 "-t", f"{duration:.3f}",
                 "-filter_complex", filters,
@@ -873,11 +929,11 @@ def render_clip(
                 str(out_path),
             ]
 
-        result = run_interruptible_cmd(
+        result = _run_ffmpeg_render(
             _build_cmd(encoder),
+            work=work,
+            out_path=out_path,
             cancel_event=cancel_event,
-            cwd=work,
-            cleanup_path=out_path,
         )
         if result.returncode != 0 and not options.encoder and encoder != "libx264":
             check_cancelled(cancel_event)
@@ -888,11 +944,11 @@ def render_clip(
             logger.warning("%s (%s)", msg, (result.stderr or "").strip()[:200])
             if warn_callback is not None:
                 warn_callback(msg)
-            result = run_interruptible_cmd(
+            result = _run_ffmpeg_render(
                 _build_cmd("libx264"),
+                work=work,
+                out_path=out_path,
                 cancel_event=cancel_event,
-                cwd=work,
-                cleanup_path=out_path,
             )
     if result.returncode != 0:
         raise RuntimeError(f"Falha ao renderizar clip vertical: {result.stderr}")

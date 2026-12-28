@@ -13,9 +13,28 @@ class LayoutCatalogTest(unittest.TestCase):
             self.assertEqual(sum(heights), 1920, layout.id)
             self.assertTrue(all(h % 2 == 0 for h in heights), layout.id)
 
-    def test_id_desconhecido_cai_no_centralizado(self):
-        self.assertEqual(layouts.get_layout("nao-existe").id, "center")
-        self.assertEqual(ProcessingOptions(layout_id="xyz").layout_id, "center")
+    def test_id_desconhecido_cai_no_padrao(self):
+        self.assertEqual(ProcessingOptions().layout_id, layouts.DEFAULT_LAYOUT_ID)
+        self.assertEqual(layouts.get_layout("nao-existe").id, layouts.DEFAULT_LAYOUT_ID)
+        self.assertEqual(
+            ProcessingOptions.from_dict({"layout_id": "xyz"}).layout_id,
+            layouts.DEFAULT_LAYOUT_ID,
+        )
+
+    def test_centralizado_sai_da_escolha_mas_continua_para_quem_usa(self):
+        visible = layouts.visible_layouts()
+        self.assertNotIn("center", visible)
+        self.assertIn(layouts.DEFAULT_LAYOUT_ID, visible)
+        self.assertIn(layouts.layout_replacement_for("center").id, visible)
+        self.assertIsNone(layouts.layout_replacement_for("follow"))
+        saved = ProcessingOptions(layout_id="center").to_json()
+        self.assertEqual(ProcessingOptions.from_json(saved).layout_id, "center")
+
+    def test_preferencia_anterior_aos_formatos_nao_troca_sozinha(self):
+        self.assertEqual(ProcessingOptions.from_json('{"zoom": 1.5}').layout_id, "center")
+        self.assertEqual(
+            ProcessingOptions.from_json("").layout_id, layouts.DEFAULT_LAYOUT_ID
+        )
 
     def test_requisitos_de_imagem(self):
         lay = layouts.get_layout("image_video")

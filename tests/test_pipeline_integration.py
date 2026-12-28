@@ -99,6 +99,28 @@ class TestPipelineIntegration(unittest.TestCase):
             self.assertEqual(analyze_mock2.call_count, 0)
             self.assertEqual(len(result2["clip_paths"]), 2)
 
+    def test_words_are_kept_when_the_batch_already_computed_them(self):
+        for batch, mode, expected in (
+            (True, "auto", True),
+            (False, "auto", False),
+            (False, "full", True),
+        ):
+            with (
+                self.subTest(batch=batch, mode=mode),
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(pipeline.transcriber, "uses_batch", return_value=batch),
+            ):
+                self._run_mocked_pipeline(
+                    Path(tmp),
+                    options=ProcessingOptions(
+                        captions_enabled=True, caption_transcribe_mode=mode
+                    ),
+                )
+                saved = json.loads(
+                    (Path(tmp) / "output/podcast/transcript.json").read_text("utf-8")
+                )
+                self.assertEqual(saved["key"]["word_timestamps"], expected)
+
     def test_pipeline_review_callback_filters_and_adjusts_clips(self):
         with tempfile.TemporaryDirectory() as tmp:
             def approve_only_first(clips):

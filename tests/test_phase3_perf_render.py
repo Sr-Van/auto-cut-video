@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from core import config, framing, layouts, render, transcriber, video_ops
 from core.captions.models import CaptionWord
 from core.dynamic_zoom import ZoomBeat
+from core.exceptions import ProcessStalledError
 from core.options import ProcessingOptions
 
 
@@ -176,6 +177,51 @@ class TestPhase3PerfAndRender(unittest.TestCase):
             ]
             self.assertEqual(len(copied_fonts), 1)
             self.assertIn("Poppins", copied_fonts[0])
+
+    def test_stalled_render_falls_back_and_reports_the_reason(self):
+        used = []
+
+        def fake_run(cmd, **kwargs):
+            used.append("libx264" if "libx264" in cmd else "h264_nvenc")
+            self.assertGreater(kwargs["stall_timeout"], 0)
+            if used[-1] in stalled:
+                raise ProcessStalledError("parado")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def go():
+            render.render_clip(
+                str(video), 0.0, 5.0, str(Path(tmp) / "o.mp4"),
+                options=ProcessingOptions(encoder=""),
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("core.render._require_ffmpeg", return_value="ffmpeg"),
+            patch("core.render.detect_encoder", return_value="h264_nvenc"),
+            patch("core.render._probe_has_audio", return_value=False),
+            patch("core.render._probe_video_info", return_value=(1920, 1080, 30.0)),
+            patch("core.render.run_interruptible_cmd", side_effect=fake_run),
+        ):
+            video = Path(tmp) / "in.mp4"
+            video.write_bytes(b"00")
+            stalled = {"h264_nvenc"}
+            go()
+            self.assertEqual(used, ["h264_nvenc", "libx264"])
+            stalled = {"h264_nvenc", "libx264"}
+            with self.assertRaisesRegex(RuntimeError, "travou"):
+                go()
+
+    def test_read_progress_changes_only_when_ffmpeg_advances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.txt"
+            self.assertEqual(render._read_progress(str(path)), ())
+            block = "frame={}\nfps=1.0\nspeed={}x\nprogress=continue\n"
+            path.write_text(block.format(10, 1.0))
+            first = render._read_progress(str(path))
+            path.write_text(block.format(10, 1.0) + block.format(10, 0.5))
+            self.assertEqual(render._read_progress(str(path)), first)
+            path.write_text(block.format(10, 1.0) + block.format(11, 0.5))
+            self.assertNotEqual(render._read_progress(str(path)), first)
 
     def test_auto_encoder_falls_back_to_libx264_on_failure(self):
         cmds = []

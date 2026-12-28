@@ -31,7 +31,7 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
   - Input via YouTube URL (`yt-dlp`) or local video file.
   - Audio extraction and cached transcription (`faster-whisper` with `.cache/` / `transcript.json` reuse).
   - Multi-provider AI analysis (`OpenRouter`, `Groq`, `Cerebras`, `Mistral`, `DeepSeek`, `Google AI Studio`, `OpenAI`, `Ollama`) with automatic key/model rotation and structured JSON clip output.
-  - 9:16 vertical rendering with blurred background, hardware encoder probing (`h264_nvenc`, `h264_qsv`, `h264_amf`, fallback `libx264`), and cooperative cancellation (`cancel_event`).
+  - 9:16 vertical rendering in five formats (default: follow the speaker; the old centered format is hidden and only kept for users who already had it), hardware encoder probing (`h264_nvenc`, `h264_qsv`, `h264_amf`, fallback `libx264`), and cooperative cancellation (`cancel_event`).
   - Dynamic `.ass` word-level captions with viral presets (`core/captions/presets.py`) and live 9:16 preview.
   - JSON/CSV clip reports (`relatorio.json`, `relatorio.csv`), local project accordion history, published toggles, and quick shortcuts to YouTube/TikTok upload pages.
 - **Binding constraints:**
@@ -49,7 +49,7 @@ A 100% local, zero-SaaS video clipping workstation tailored for Brazilian creato
 
 ## Evidence on Hand
 
-- Working PySide6 desktop app (`main.py`, `gui/main_window.py`, `gui/settings_dialog.py`, `gui/projects_dialog.py`, `gui/widgets.py`, `gui/theme.py`).
+- Working PySide6 desktop app (`main.py`, `gui/main_window.py`, `gui/settings_dialog.py`, `gui/projects_dialog.py`, `gui/widgets/`, `gui/settings/`, `gui/window/`, `gui/theme.py`).
 - Working core pipeline and provider rotation (`core/pipeline.py`, `core/ai_analyzer.py`, `core/render.py`, `core/captions/`, `core/providers/`).
 - Working secondary web studio (`site/index.html`, `site/server.py`, `site/README.md`).
 - Automated test suite (`tests/`).

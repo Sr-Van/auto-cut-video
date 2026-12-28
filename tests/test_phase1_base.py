@@ -11,6 +11,7 @@ from unittest.mock import patch
 from core.exceptions import (
     NO_WINDOW_FLAGS,
     PipelineCancelledError,
+    ProcessStalledError,
     run_cmd,
     run_interruptible_cmd,
 )
@@ -77,6 +78,24 @@ class TestPhase1Base(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 run_interruptible_cmd(cmd, cancel_event=ev, timeout=0.5)
             self.assertLess(time.monotonic() - started, 10)
+
+    def test_stalled_process_is_stopped_even_without_cancel_event(self):
+        cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        for event in (None, Event()):
+            started = time.monotonic()
+            with self.assertRaises(ProcessStalledError):
+                run_interruptible_cmd(
+                    cmd, cancel_event=event, progress_probe=lambda: 7, stall_timeout=0.6
+                )
+            self.assertLess(time.monotonic() - started, 10)
+
+    def test_slow_process_that_advances_is_not_stopped(self):
+        cmd = [sys.executable, "-c", "import time; time.sleep(1.5)"]
+        ticks = iter(range(10_000))
+        res = run_interruptible_cmd(
+            cmd, progress_probe=lambda: next(ticks), stall_timeout=0.5
+        )
+        self.assertEqual(res.returncode, 0)
 
     def test_run_interruptible_cmd_cancel_stops_running_process(self):
         cmd = [sys.executable, "-c", "import time; time.sleep(30)"]

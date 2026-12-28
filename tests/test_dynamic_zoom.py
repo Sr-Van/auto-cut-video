@@ -1,3 +1,4 @@
+import math
 import shutil
 import subprocess
 import tempfile
@@ -179,6 +180,24 @@ class DynamicFilterTest(unittest.TestCase):
         self.assertTrue(f.endswith("[v]"))
         self.assertNotIn("sendcmd", self._filter("follow", self._plan()))
 
+    def test_scale_nunca_recebe_direto_o_recorte_que_muda_de_tamanho(self):
+        # crop@... ligado direto no scale trava o FFmpeg 6.1
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._filter("follow_dynamic", self._plan(), tmp)
+        self.assertRegex(f, r"crop@dzs0=[^,;]+,null,scale=")
+
+    def test_comando_de_zoom_vale_ja_no_proprio_quadro(self):
+        fps = 30.0
+        with tempfile.TemporaryDirectory() as tmp:
+            self._filter("follow_dynamic", self._plan(), tmp)
+            lines = (Path(tmp) / "zoom_s0.cmd").read_text(encoding="utf-8").splitlines()
+        times = [float(line.split()[0]) for line in lines]
+        self.assertEqual(times, sorted(times))
+        for at in times[1:]:
+            frame = math.ceil(at * fps)
+            self.assertLess(at, frame / fps)
+            self.assertGreater(at, (frame - 1) / fps)
+
     def test_sem_ciclos_cai_no_seguir_normal(self):
         plan = self._plan()
         plan.beats = []
@@ -226,7 +245,7 @@ class DynamicFilterTest(unittest.TestCase):
                 ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                  "-i", "testsrc2=s=1920x1080:r=30:d=8", "-filter_complex", f,
                  "-map", "[v]", "-frames:v", "240", "-y", str(out)],
-                capture_output=True, text=True, cwd=tmp,
+                capture_output=True, text=True, cwd=tmp, timeout=90,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
             probe = subprocess.run(
