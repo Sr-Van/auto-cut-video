@@ -207,6 +207,18 @@ class TestCacheAndSettings(unittest.TestCase):
             ProcessingOptions.from_json(json.dumps(saved)).whisper_model, "small"
         )
 
+    def test_old_default_transcribe_mode_moves_to_auto_once(self):
+        saved = json.loads(ProcessingOptions(caption_transcribe_mode="clip").to_json())
+        saved["settings_version"] = 2
+        saved["whisper_model"] = "large"  # escolhido depois da v2: nao mexe
+        opts = ProcessingOptions.from_json(json.dumps(saved))
+        self.assertEqual(opts.caption_transcribe_mode, "auto")
+        self.assertEqual(opts.whisper_model, "large")
+        opts.caption_transcribe_mode = "clip"
+        self.assertEqual(
+            ProcessingOptions.from_json(opts.to_json()).caption_transcribe_mode, "clip"
+        )
+
     def test_invalid_saved_json_falls_back(self):
         self.assertIsInstance(ProcessingOptions.from_json("[1]"), ProcessingOptions)
 

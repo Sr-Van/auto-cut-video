@@ -212,9 +212,13 @@ def run(
             )
 
         layout = layouts.get_layout(options.layout_id)
-        need_full_words = (
-            options.captions_enabled or layout.dynamic
-        ) and options.caption_transcribe_mode == "full"
+        batch = transcriber.uses_batch()
+        # Em lote as palavras ja saem prontas: guardar evita retranscrever cada clipe.
+        # No sequencial (CPU) elas custam tempo, entao so quando o modo pede.
+        need_full_words = batch or (
+            (options.captions_enabled or layout.dynamic)
+            and options.caption_transcribe_mode == "full"
+        )
 
         key = cache.make_key(
             media_path,
@@ -222,7 +226,7 @@ def run(
             options.language,
             options.whisper_compute_type,
             word_timestamps=need_full_words,
-            engine=transcriber.BATCH_ENGINE if transcriber.uses_batch() else "",
+            engine=transcriber.BATCH_ENGINE if batch else "",
         )
 
         with metrics.stage(run_metrics.STAGE_TRANSCRIPTION):

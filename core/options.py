@@ -15,7 +15,7 @@ from core import config as cfg
 
 
 # Aumente quando um padrao mudar e as preferencias salvas precisarem acompanhar.
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 
 
 def _migrate_saved(data: dict) -> dict:
@@ -29,8 +29,12 @@ def _migrate_saved(data: dict) -> dict:
     data = dict(data)
     # v2: 'large' era o padrao automatico com GPU; o padrao passou a ser 'turbo'.
     # Quem quiser volta ao 'large' em Ajustes > Avancado e a escolha fica.
-    if data.get("whisper_model") == "large":
+    if version < 2 and data.get("whisper_model") == "large":
         data["whisper_model"] = cfg.WHISPER_MODEL
+    # v3: 'clip' era o padrao; o padrao passou a ser 'auto', que so retranscreve o
+    # clipe quando faltam palavras. 'clip' continua disponivel em Ajustes > Legenda.
+    if data.get("caption_transcribe_mode") == "clip":
+        data["caption_transcribe_mode"] = "auto"
     data["settings_version"] = SETTINGS_VERSION
     return data
 
@@ -75,9 +79,12 @@ class ProcessingOptions:
     # Margem a partir do rodape (em px do canvas). Valores altos caem na
     # faixa desfocada embaixo do video principal.
     caption_margin_bottom: int = 300
-    # "full" = usa a transcricao geral (com palavras); "clip" = retranscreve
-    # cada clipe (mais preciso, so faz sentido com GPU).
-    caption_transcribe_mode: str = "clip"
+    # De onde vem o tempo de cada palavra:
+    # "auto" = reaproveita a transcricao geral e so retranscreve o clipe se faltarem
+    #          palavras; sem GPU a geral nao tem palavras, entao retranscreve sempre;
+    # "clip" = sempre retranscreve cada clipe (mais preciso em falas sobrepostas);
+    # "full" = sempre a transcricao geral.
+    caption_transcribe_mode: str = "auto"
     # Estilo de animacao: "pop" (padrao dos presets) ou "rise" (subir e aparecer)
     caption_animation: str = "pop"
     # Efeito glow (brilho difuso em volta do texto)
@@ -224,6 +231,8 @@ class ProcessingOptions:
         self.caption_glow_strength = max(0, min(30, int(self.caption_glow_strength or 0)))
         self.caption_italic = bool(self.caption_italic)
         self.caption_shadow = max(0, min(12, int(self.caption_shadow or 0)))
+        if self.caption_transcribe_mode not in ("auto", "clip", "full"):
+            self.caption_transcribe_mode = "auto"
         if self.caption_layout not in ("line", "stairs"):
             self.caption_layout = "line"
         if self.caption_karaoke_mode not in ("active", "cumulative"):

@@ -540,6 +540,7 @@ class SettingsDialog(QDialog):
         )
 
         self.caption_transcribe_mode = QComboBox()
+        self.caption_transcribe_mode.addItem("Automático · reaproveita", "auto")
         self.caption_transcribe_mode.addItem("Por clipe · mais preciso", "clip")
         self.caption_transcribe_mode.addItem("Completa · mais rápido", "full")
         grid.addWidget(
@@ -1487,7 +1488,7 @@ class SettingsDialog(QDialog):
             bool(getattr(options, "caption_glow", False))
         )
 
-        mode = options.caption_transcribe_mode or "clip"
+        mode = options.caption_transcribe_mode or "auto"
         for idx in range(self.caption_transcribe_mode.count()):
             if self.caption_transcribe_mode.itemData(idx) == mode:
                 self.caption_transcribe_mode.setCurrentIndex(idx)
