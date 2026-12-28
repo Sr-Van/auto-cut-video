@@ -1,6 +1,6 @@
 import unittest
 
-from utils.timefmt import clamp_seconds, hhmmss_to_seconds, seconds_to_hhmmss
+from utils.timefmt import clamp_seconds, hhmmss_to_seconds, seconds_to_hhmmss, seconds_to_timestamp
 
 
 class TestTimeFmt(unittest.TestCase):
@@ -9,6 +9,15 @@ class TestTimeFmt(unittest.TestCase):
         self.assertEqual(seconds_to_hhmmss(59.4), "00:00:59")
         self.assertEqual(seconds_to_hhmmss(59.6), "00:01:00")
         self.assertEqual(seconds_to_hhmmss(3661.5), "01:01:02")
+
+    def test_seconds_to_timestamp_keeps_milliseconds(self):
+        self.assertEqual(seconds_to_timestamp(83), "00:01:23")
+        self.assertEqual(seconds_to_timestamp(83.45), "00:01:23.450")
+        self.assertEqual(seconds_to_timestamp(59.9996), "00:01:00")
+        for value in (0.0, 0.4, 59.999, 3661.507):
+            self.assertAlmostEqual(
+                hhmmss_to_seconds(seconds_to_timestamp(value)), value, places=3
+            )
 
     def test_hhmmss_to_seconds_three_parts(self):
         self.assertEqual(hhmmss_to_seconds("00:00:00"), 0)

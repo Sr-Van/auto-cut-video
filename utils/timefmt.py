@@ -8,6 +8,17 @@ def seconds_to_hhmmss(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
+def seconds_to_timestamp(seconds: float) -> str:
+    """Como `seconds_to_hhmmss`, mas sem perder os milesimos ("00:01:23.450").
+
+    Tempo inteiro sai sem fracao. `hhmmss_to_seconds` le os dois formatos.
+    """
+    total_ms = max(0, int(round(float(seconds) * 1000)))
+    whole, millis = divmod(total_ms, 1000)
+    base = seconds_to_hhmmss(whole)
+    return f"{base}.{millis:03d}" if millis else base
+
+
 def hhmmss_to_seconds(timestamp: str) -> float:
     if not isinstance(timestamp, str):
         raise ValueError(f"Timestamp invalido: {timestamp}")

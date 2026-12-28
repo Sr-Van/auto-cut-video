@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from utils.timefmt import hhmmss_to_seconds, seconds_to_hhmmss
+from utils.timefmt import hhmmss_to_seconds, seconds_to_timestamp
 
 
 def format_clip_share_text(clip: dict) -> str:
@@ -73,7 +73,7 @@ class ClipReviewDialog(QDialog):
 
             start_spin = QDoubleSpinBox()
             start_spin.setRange(0.0, 86400.0)
-            start_spin.setDecimals(1)
+            start_spin.setDecimals(2)
             start_spin.setSingleStep(1.0)
             start_spin.setSuffix("s")
             start_spin.setValue(start_s)
@@ -83,7 +83,7 @@ class ClipReviewDialog(QDialog):
 
             end_spin = QDoubleSpinBox()
             end_spin.setRange(0.5, 86400.0)
-            end_spin.setDecimals(1)
+            end_spin.setDecimals(2)
             end_spin.setSingleStep(1.0)
             end_spin.setSuffix("s")
             end_spin.setValue(max(start_s + 1.0, end_s))
@@ -130,7 +130,7 @@ class ClipReviewDialog(QDialog):
             if e <= s:
                 e = s + 1.0
             updated = dict(clip)
-            updated["start"] = seconds_to_hhmmss(s)
-            updated["end"] = seconds_to_hhmmss(e)
+            updated["start"] = seconds_to_timestamp(s)
+            updated["end"] = seconds_to_timestamp(e)
             result.append(updated)
         return result
