@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
@@ -39,6 +40,10 @@ def _text_kwargs(text: bool) -> dict:
     if not text:
         return {}
     return {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+
+class ProcessStalledError(RuntimeError):
+    """O subprocesso continua aberto, mas parou de avancar."""
 
 
 class PipelineCancelledError(RuntimeError):
@@ -76,15 +81,22 @@ def run_interruptible_cmd(
     cleanup_path: str | Path | None = None,
     timeout: float | None = None,
     text: bool = True,
+    progress_probe: Callable[[], object] | None = None,
+    stall_timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Executa um subprocesso permitindo interrupcao imediata via `cancel_event`.
 
     `timeout` encerra o processo e lanca `subprocess.TimeoutExpired`, como em
     `subprocess.run`; `text=False` devolve a saida em bytes.
+
+    `progress_probe` devolve um valor que muda enquanto o processo avanca. Se ele
+    ficar igual por `stall_timeout` segundos, encerra e lanca `ProcessStalledError`:
+    um processo lento, mas que avanca, nunca e interrompido.
     """
     check_cancelled(cancel_event)
+    watch = progress_probe is not None and stall_timeout is not None
 
-    if cancel_event is None:
+    if cancel_event is None and not watch:
         return run_cmd(cmd, cwd=cwd, timeout=timeout, text=text)
 
     proc = subprocess.Popen(
@@ -96,6 +108,7 @@ def run_interruptible_cmd(
         **_text_kwargs(text),
     )
     deadline = None if timeout is None else time.monotonic() + timeout
+    last_progress, stalled_s, last_poll = None, 0.0, time.monotonic()
     try:
         while True:
             try:
@@ -109,7 +122,20 @@ def run_interruptible_cmd(
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(cmd, timeout) from None
-                if cancel_event.is_set():
+                if watch:
+                    now = time.monotonic()
+                    # soma no maximo 1 s por volta: o PC suspenso nao conta como parado
+                    step, last_poll = min(1.0, now - last_poll), now
+                    current = progress_probe()
+                    if current != last_progress:
+                        last_progress, stalled_s = current, 0.0
+                    else:
+                        stalled_s += step
+                    if stalled_s >= stall_timeout:
+                        raise ProcessStalledError(
+                            f"O processo ficou {stall_timeout:.0f} s sem avancar."
+                        ) from None
+                if cancel_event is not None and cancel_event.is_set():
                     proc.terminate()
                     try:
                         proc.wait(timeout=2.0)
